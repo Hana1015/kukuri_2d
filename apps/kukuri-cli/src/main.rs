@@ -99,9 +99,11 @@ Usage: kukuri rig <model> <action> ... [-o OUT.aom] [--json]
   parent <obj> <deformer|root>
   add-keys <obj> <param> [--keys V1,V2,...]
   del-key <obj> <param> <value>
+  subdivide <mesh> [--times 2]
   translate <obj> --dx X --dy Y [--param ID=VAL]...
   rotate <deformer> --deg DEG [--param ID=VAL]...
-  scale <deformer> --factor S [--param ID=VAL]...";
+  scale <deformer> --factor S [--param ID=VAL]...
+  deform-warp <warp> [--sx N] [--sy N] [--px 0..1] [--py 0..1] [--bend-y N] [--skew-x N] [--dx N] [--dy N] [--param ID=VAL]...";
 
 const HELP_PATCH: &str = "\
 Usage: kukuri patch <model> <ops.json|-> [-o OUT.aom] [--json]
@@ -109,7 +111,7 @@ Usage: kukuri patch <model> <ops.json|-> [-o OUT.aom] [--json]
   Supported ops: create-part, delete-part, delete-mesh, move-part, rename,
   show, hide, set-opacity, set-order, spread-orders, set-masks, set-color,
   set-offscreen, create-param, delete-param, create-deformer, delete-deformer,
-  set-parent, add-keys, del-key, translate, rotate, scale.";
+  set-parent, add-keys, del-key, subdivide, translate, rotate, scale, deform-warp.";
 
 const HELP_EXPORT: &str = "\
 Usage: kukuri export <model> <out> [options]
@@ -665,6 +667,13 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
     let mut dy: Option<f32> = None;
     let mut deg: Option<f32> = None;
     let mut factor: Option<f32> = None;
+    let mut times: Option<u32> = None;
+    let mut sx: Option<f32> = None;
+    let mut sy: Option<f32> = None;
+    let mut px: Option<f32> = None;
+    let mut py: Option<f32> = None;
+    let mut bend_y: Option<f32> = None;
+    let mut skew_x: Option<f32> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -708,6 +717,16 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
             "--dy" => dy = Some(parse_f32(next_val(args, &mut i, "--dy")?, "dy")?),
             "--deg" => deg = Some(parse_f32(next_val(args, &mut i, "--deg")?, "deg")?),
             "--factor" => factor = Some(parse_f32(next_val(args, &mut i, "--factor")?, "factor")?),
+            "--times" => {
+                let v = next_val(args, &mut i, "--times")?;
+                times = Some(v.parse().map_err(|_| format!("invalid --times '{v}'"))?);
+            }
+            "--sx" => sx = Some(parse_f32(next_val(args, &mut i, "--sx")?, "sx")?),
+            "--sy" => sy = Some(parse_f32(next_val(args, &mut i, "--sy")?, "sy")?),
+            "--px" => px = Some(parse_f32(next_val(args, &mut i, "--px")?, "px")?),
+            "--py" => py = Some(parse_f32(next_val(args, &mut i, "--py")?, "py")?),
+            "--bend-y" => bend_y = Some(parse_f32(next_val(args, &mut i, "--bend-y")?, "bend-y")?),
+            "--skew-x" => skew_x = Some(parse_f32(next_val(args, &mut i, "--skew-x")?, "skew-x")?),
             "--param" | "-p" => {
                 let (k, v) = render::parse_param_pair(next_val(args, &mut i, "--param")?)?;
                 params.insert(k, v);
@@ -777,6 +796,23 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
         "scale" => Op::Scale {
             target: pos.first().cloned().ok_or("scale requires <deformer>")?,
             factor: factor.ok_or("--factor is required")?,
+            params: params_opt,
+        },
+        "subdivide" => Op::Subdivide {
+            target: pos.first().cloned().ok_or("subdivide requires <mesh>")?,
+            times: times.unwrap_or(2),
+        },
+        "deform-warp" => Op::DeformWarp {
+            target: pos.first().cloned().ok_or("deform-warp requires <warp>")?,
+            scale_x: sx,
+            scale_y: sy,
+            pivot_x: px,
+            pivot_y: py,
+            bend_y,
+            skew_x,
+            dx,
+            dy,
+            points: Vec::new(),
             params: params_opt,
         },
         other => return Err(format!("unknown rig action '{other}' (run `kukuri rig --help`)")),

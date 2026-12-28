@@ -160,6 +160,48 @@ pub enum Op {
         #[serde(default)]
         params: Option<BTreeMap<String, f32>>,
     },
+    Subdivide {
+        target: String,
+        #[serde(default = "default_subdivide_times")]
+        times: u32,
+    },
+    DeformWarp {
+        target: String,
+        #[serde(default)]
+        scale_x: Option<f32>,
+        #[serde(default)]
+        scale_y: Option<f32>,
+        #[serde(default)]
+        pivot_x: Option<f32>,
+        #[serde(default)]
+        pivot_y: Option<f32>,
+        #[serde(default)]
+        bend_y: Option<f32>,
+        #[serde(default)]
+        skew_x: Option<f32>,
+        #[serde(default)]
+        dx: Option<f32>,
+        #[serde(default)]
+        dy: Option<f32>,
+        #[serde(default)]
+        points: Vec<WarpPointMove>,
+        #[serde(default)]
+        params: Option<BTreeMap<String, f32>>,
+    },
+}
+
+fn default_subdivide_times() -> u32 {
+    2
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct WarpPointMove {
+    pub row: u32,
+    pub col: u32,
+    #[serde(default)]
+    pub dx: f32,
+    #[serde(default)]
+    pub dy: f32,
 }
 
 #[derive(Deserialize)]
@@ -694,6 +736,99 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
                 return Err(format!("'{target}' is not a rotation/bone deformer"));
             }
             Ok(format!("scale {target} x{factor}"))
+        }
+        Op::Subdivide { target, times } => {
+            let mi = doc.find_mesh(target).ok_or_else(|| format!("no mesh '{target}'"))?;
+            let n = (*times).clamp(1, 4);
+            for _ in 0..n {
+                if !edit::subdivide4(&mut doc.payload.model, mi) {
+                    return Err(format!("could not subdivide mesh '{target}'"));
+                }
+            }
+            let verts = doc.payload.model.art_meshes.get(mi).map_or(0, |m| m.vertex_count);
+            Ok(format!("subdivide {target} x{n} (v={verts})"))
+        }
+        Op::DeformWarp {
+            target,
+            scale_x,
+            scale_y,
+            pivot_x,
+            pivot_y,
+            bend_y,
+            skew_x,
+            dx,
+            dy,
+            points,
+            params,
+        } => {
+            let di = doc.find_deformer(target).ok_or_else(|| format!("no deformer '{target}'"))?;
+            let (rows, cols, grid_pts) = match doc.payload.model.deformers.get(di).map(|d| &d.kind)
+            {
+                Some(DeformerKind::Warp(w)) => (w.rows, w.cols, w.grid_points()),
+                _ => return Err(format!("'{target}' is not a warp deformer")),
+            };
+            let kfs = resolve_keyforms(doc, Target::Deformer(di), params.as_ref())?;
+            let sx = scale_x.unwrap_or(1.0);
+            let sy = scale_y.unwrap_or(1.0);
+            let px_frac = pivot_x.unwrap_or(0.5).clamp(0.0, 1.0);
+            let py_frac = pivot_y.unwrap_or(0.5).clamp(0.0, 1.0);
+            let bend = bend_y.unwrap_or(0.0);
+            let skew = skew_x.unwrap_or(0.0);
+            let shift_x = dx.unwrap_or(0.0);
+            let shift_y = dy.unwrap_or(0.0);
+            for v in [sx, sy, bend, skew, shift_x, shift_y] {
+                if !v.is_finite() {
+                    return Err("warp parameters must be finite".into());
+                }
+            }
+            let stride = grid_pts * 2;
+            let row_stride = (cols as usize) + 1;
+            for kf in kfs {
+                let mut moves: Vec<(usize, f32, f32)> = Vec::new();
+                if let Some(DeformerKind::Warp(w)) =
+                    doc.payload.model.deformers.get(di).map(|d| &d.kind)
+                    && let Some(form) = w.positions.get(kf * stride..(kf + 1) * stride)
+                {
+                    let (mut min_x, mut max_x, mut min_y, mut max_y) =
+                        (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+                    let (pairs, _) = form.as_chunks::<2>();
+                    for p in pairs {
+                        min_x = min_x.min(p[0]);
+                        max_x = max_x.max(p[0]);
+                        min_y = min_y.min(p[1]);
+                        max_y = max_y.max(p[1]);
+                    }
+                    let piv_x = min_x + (max_x - min_x) * px_frac;
+                    let piv_y = min_y + (max_y - min_y) * py_frac;
+                    for r in 0..=rows {
+                        let v_norm = if rows > 0 { r as f32 / rows as f32 } else { 0.5 };
+                        for c in 0..=cols {
+                            let u_norm = if cols > 0 { c as f32 / cols as f32 } else { 0.5 };
+                            let idx = (r as usize) * row_stride + (c as usize);
+                            let Some(cur) = pairs.get(idx) else { continue };
+                            let new_x =
+                                piv_x + (cur[0] - piv_x) * sx + skew * (v_norm - py_frac) + shift_x;
+                            let arch = 1.0 - (2.0 * u_norm - 1.0).powi(2);
+                            let new_y = piv_y + (cur[1] - piv_y) * sy + bend * arch + shift_y;
+                            let ddx = new_x - cur[0];
+                            let ddy = new_y - cur[1];
+                            if ddx.abs() > 1e-7 || ddy.abs() > 1e-7 {
+                                moves.push((idx, ddx, ddy));
+                            }
+                        }
+                    }
+                }
+                for pm in points {
+                    if pm.row <= rows && pm.col <= cols {
+                        let idx = (pm.row as usize) * row_stride + (pm.col as usize);
+                        moves.push((idx, pm.dx, pm.dy));
+                    }
+                }
+                if !moves.is_empty() {
+                    edit::move_warp_points(&mut doc.payload.model, di, Some(kf), &moves);
+                }
+            }
+            Ok(format!("deform-warp {target}"))
         }
     }
 }

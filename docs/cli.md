@@ -45,8 +45,12 @@ kukuri part model.aom opacity MeshBlush 0.6 --param ParamBlush=1
 kukuri part model.aom order MeshHair +20
 kukuri part model.aom mask MeshIris --set MeshEyeWhite
 
-# 4. Rigging
+# 4. Rigging (deformers, mesh subdivision, warp deformation)
 kukuri rig model.aom add-param ParamTilt --min -30 --default 0 --max 30
+kukuri rig model.aom subdivide EyeWhiteL --times 3
+kukuri rig model.aom add-deformer warp WarpEyeL --objects EyeWhiteL --rows 4 --cols 4
+kukuri rig model.aom add-keys WarpEyeL ParamEyeLOpen --keys 0,0.5,1
+kukuri rig model.aom deform-warp WarpEyeL --sy 0.02 --py 0.72 --param ParamEyeLOpen=0
 kukuri rig model.aom add-deformer rotation RotHead --objects MeshFace,MeshHair
 kukuri rig model.aom add-keys RotHead ParamAngleX --keys -30,0,30
 kukuri rig model.aom rotate RotHead --deg 15 --param ParamAngleX=30

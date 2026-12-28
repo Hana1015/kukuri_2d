@@ -357,7 +357,11 @@ fn rig_and_batch_patch_and_export_round_trip() {
         r#"{
           "ops": [
             { "op": "create-param", "id": "ParamBlink", "min": 0, "default": 1, "max": 1, "name": "Blink" },
-            { "op": "create-deformer", "kind": "rotation", "id": "RotHead", "objects": ["MeshFace", "MeshHair"] },
+            { "op": "subdivide", "target": "MeshFace", "times": 2 },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpFace", "objects": ["MeshFace"], "rows": 4, "cols": 4 },
+            { "op": "add-keys", "target": "WarpFace", "param": "ParamBlink", "keys": [0, 1] },
+            { "op": "deform-warp", "target": "WarpFace", "scale_y": 0.1, "pivot_y": 0.7, "bend_y": -2.0, "params": { "ParamBlink": 0 } },
+            { "op": "create-deformer", "kind": "rotation", "id": "RotHead", "objects": ["WarpFace", "MeshHair"] },
             { "op": "add-keys", "target": "RotHead", "param": "ParamAngleX", "keys": [-30, 0, 30] },
             { "op": "rotate", "target": "RotHead", "deg": 15.0, "params": { "ParamAngleX": 30 } },
             { "op": "translate", "target": "RotHead", "dx": 5.0, "dy": -2.0, "params": { "ParamAngleX": 30 } },
@@ -370,10 +374,11 @@ fn rig_and_batch_patch_and_export_round_trip() {
     let pmsg =
         run(&s(&["patch", m, patch_path.to_str().unwrap(), "-o", out_aom.to_str().unwrap()]))
             .unwrap();
-    assert!(pmsg.contains("6 op(s) applied"));
+    assert!(pmsg.contains("10 op(s) applied"));
 
     let defs = run(&s(&["list", out_aom.to_str().unwrap(), "deformers"])).unwrap();
     assert!(defs.contains("RotHead"));
+    assert!(defs.contains("WarpFace"));
     assert!(defs.contains("ParamAngleX"));
 
     // Export to moc3 bundle and reload via .model3.json
@@ -395,7 +400,7 @@ fn rig_and_batch_patch_and_export_round_trip() {
     assert!(model3.is_file());
 
     let reloaded = run(&s(&["info", model3.to_str().unwrap()])).unwrap();
-    assert!(reloaded.contains("parts=2 meshes=3 deformers=1 params=2"));
+    assert!(reloaded.contains("parts=2 meshes=3 deformers=2 params=2"));
 
     // Render directly from exported .model3.json
     let from_moc = dir.join("from_moc.png");
