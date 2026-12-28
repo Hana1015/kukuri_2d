@@ -2,6 +2,11 @@
 
 ## Unreleased
 ### Added
+- **Support for `pose3.json` part groups.** Models referencing a
+  `.pose3.json` file (in `.model3.json` or beside the `.moc3`) now keep
+  mutually exclusive parts such as alternate arms from showing at the same
+  time, cross-fade linked parts during animation playback, and carry the
+  pose file through `.aom` saves and `.moc3` bundle exports.
 - **Physics on a bone chain.** Pick the bones of one chain in the Bones
   tool and press Add physics. Each bone gets a parameter that turns it
   by up to 30 degrees either way, and a new physics group gets one
@@ -21,6 +26,15 @@
   mode, listed in the log.
 
 ### Fixed
+- **Physics jitter at variable or high frame rates.** Fixed-rate physics
+  substeps now interpolate inputs across the render frame instead of
+  feeding the latest uninterpolated position into every substep, removing
+  high-frequency vibration on hair, ribbons and cloth at non-60 Hz frame
+  rates.
+- **Multi-node `physics3.json` chain lengths.** Imported `physics3.json`
+  vertex positions are now converted from cumulative positions to relative
+  segment offsets (and back on export), so multi-segment chains keep
+  their authored length.
 - **Several bones picked from the palette.** Ctrl+click and Shift+click
   on bone rows in the Deformer and Bones palettes left out every bone
   inside another picked bone, so a bone and its child, or the bones of a
