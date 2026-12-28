@@ -1,0 +1,26 @@
+[package]
+name = "kukuri-cli"
+description = "Minimal, token-efficient headless CLI for AI agents to inspect, render, and edit 2D puppet models"
+version.workspace = true
+authors.workspace = true
+repository.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kukuri"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+ayatsuri-core = { workspace = true }
+ayatsuri-format = { workspace = true }
+ayatsuri-import = { workspace = true }
+ayatsuri-render = { workspace = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "0.4"
+serde = { workspace = true }
+serde_bytes = { workspace = true }
+serde_json = { workspace = true }

@@ -373,6 +373,7 @@ The technical documents live in this repo:
 | [`docs/aom-format.md`](docs/aom-format.md) | the `.aom` file format, normative |
 | [`docs/physics.md`](docs/physics.md) | how hair, cloth and accessories move |
 | [`docs/integration.md`](docs/integration.md) | embedding the runtime, and the plugin protocol |
+| [`docs/cli.md`](docs/cli.md) | `kukuri` headless agent CLI: inspect, screenshot, part edit, rig, batch patch, export |
 | [`docs/provenance.md`](docs/provenance.md) | where the format knowledge came from |
 
 ## Contributing

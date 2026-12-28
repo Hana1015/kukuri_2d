@@ -2167,6 +2167,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
+name = "kukuri-cli"
+version = "0.6.6"
+dependencies = [
+ "ayatsuri-core",
+ "ayatsuri-format",
+ "ayatsuri-import",
+ "ayatsuri-render",
+ "image",
+ "pollster 0.4.0",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+]
+
+[[package]]
 name = "kurbo"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
