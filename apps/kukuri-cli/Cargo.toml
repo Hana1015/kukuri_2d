@@ -19,7 +19,7 @@ ayatsuri-core = { workspace = true }
 ayatsuri-format = { workspace = true }
 ayatsuri-import = { workspace = true }
 ayatsuri-render = { workspace = true }
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 pollster = "0.4"
 serde = { workspace = true }
 serde_bytes = { workspace = true }

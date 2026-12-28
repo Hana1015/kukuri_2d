@@ -422,3 +422,92 @@ fn rig_and_batch_patch_and_export_round_trip() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn video_renders_gif_png_frames_and_script_timeline() {
+    let dir = temp_dir("video");
+    let model = fixture_aom(&dir);
+    let m = model.to_str().unwrap();
+
+    // Native GIF via inline poses (no ffmpeg dependency)
+    let gif = dir.join("demo.gif");
+    let gmsg = run(&s(&[
+        "video",
+        m,
+        "-o",
+        gif.to_str().unwrap(),
+        "-w",
+        "64",
+        "--fps",
+        "10",
+        "--duration",
+        "0.5",
+        "--poses",
+        "default;ParamAngleX=25;default",
+        "--bg",
+        "white",
+        "--cpu",
+    ]))
+    .unwrap();
+    assert!(gmsg.contains("5 frames"), "unexpected msg: {gmsg}");
+    let gif_bytes = std::fs::read(&gif).unwrap();
+    assert!(gif_bytes.starts_with(b"GIF89a"), "not a valid GIF89a");
+
+    // PNG sequence via JSON script timeline
+    let script = dir.join("timeline.json");
+    std::fs::write(
+        &script,
+        r#"{
+          "duration": 0.4,
+          "fps": 10,
+          "interp": "smooth",
+          "keyframes": [
+            { "t": 0.0, "params": { "ParamAngleX": -20 } },
+            { "t": 0.2, "params": { "ParamAngleX": 20 } },
+            { "t": 0.4, "params": { "ParamAngleX": 0 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let frames_dir = dir.join("frames");
+    let fmsg = run(&s(&[
+        "video",
+        m,
+        "-o",
+        frames_dir.to_str().unwrap(),
+        "--frames",
+        "-w",
+        "64",
+        "--script",
+        script.to_str().unwrap(),
+        "--cpu",
+    ]))
+    .unwrap();
+    assert!(fmsg.contains("4 frames"));
+    assert!(frames_dir.join("frame_00001.png").is_file());
+    assert!(frames_dir.join("frame_00004.png").is_file());
+
+    // Auto showcase mode with JSON output
+    let auto_gif = dir.join("auto.gif");
+    let jmsg = run(&s(&[
+        "video",
+        m,
+        "-o",
+        auto_gif.to_str().unwrap(),
+        "-w",
+        "64",
+        "--fps",
+        "5",
+        "--duration",
+        "0.4",
+        "--json",
+        "--cpu",
+    ]))
+    .unwrap();
+    let v: Value = serde_json::from_str(&jmsg).unwrap();
+    assert_eq!(v["frames"], 2);
+    assert_eq!(v["fps"], 5);
+    assert!(auto_gif.is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

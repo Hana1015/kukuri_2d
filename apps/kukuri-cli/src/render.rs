@@ -93,11 +93,11 @@ pub struct RenderedImage {
 }
 
 #[derive(Clone, Copy)]
-struct ViewRect {
-    x0: f32,
-    y0: f32,
-    w: f32,
-    h: f32,
+pub(crate) struct ViewRect {
+    pub(crate) x0: f32,
+    pub(crate) y0: f32,
+    pub(crate) w: f32,
+    pub(crate) h: f32,
 }
 
 pub fn render_shot(doc: &Doc, opts: &ShotOpts) -> Result<RenderedImage, String> {
@@ -209,7 +209,7 @@ pub fn parse_param_pair(spec: &str) -> Result<(String, f32), String> {
     Ok((k.trim().to_string(), val))
 }
 
-fn apply_pose_spec(doc: &Doc, puppet: &mut Puppet, spec: &str) -> Result<(), String> {
+pub(crate) fn apply_pose_spec(doc: &Doc, puppet: &mut Puppet, spec: &str) -> Result<(), String> {
     let s = spec.trim();
     if s.is_empty() || s.eq_ignore_ascii_case("default") || s.eq_ignore_ascii_case("rest") {
         return Ok(());
@@ -229,7 +229,7 @@ fn apply_pose_spec(doc: &Doc, puppet: &mut Puppet, spec: &str) -> Result<(), Str
     Ok(())
 }
 
-fn resolve_filter(
+pub(crate) fn resolve_filter(
     doc: &Doc,
     part: Option<&str>,
     mesh: Option<&str>,
@@ -257,7 +257,7 @@ fn resolve_filter(
     Ok(Some(set))
 }
 
-fn compute_view(
+pub(crate) fn compute_view(
     puppet: &Puppet,
     keep: Option<&HashSet<usize>>,
     crop: bool,
@@ -298,7 +298,7 @@ fn compute_view(
     Ok(ViewRect { x0, y0, w, h })
 }
 
-fn draw_frame(
+pub(crate) fn draw_frame(
     gpu: &mut Option<GpuOffscreen>,
     puppet: &Puppet,
     textures: &[TexData],
@@ -316,7 +316,7 @@ fn draw_frame(
     Ok(render_cpu(puppet, textures, w, rect, keep, aa))
 }
 
-fn apply_bg(rgba: &mut [u8], bg: Bg) {
+pub(crate) fn apply_bg(rgba: &mut [u8], bg: Bg) {
     let Bg::Color([br, bg_c, bb, ba]) = bg else { return };
     let baf = f32::from(ba) / 255.0;
     for [r, g, b, a] in rgba.as_chunks_mut::<4>().0 {
@@ -342,7 +342,7 @@ fn apply_bg(rgba: &mut [u8], bg: Bg) {
 
 // ---- GPU offscreen renderer ------------------------------------------------
 
-struct GpuOffscreen {
+pub(crate) struct GpuOffscreen {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: GpuRenderer,
@@ -351,7 +351,7 @@ struct GpuOffscreen {
 }
 
 impl GpuOffscreen {
-    fn new(textures: Vec<TexData>) -> Option<Self> {
+    pub(crate) fn new(textures: Vec<TexData>) -> Option<Self> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

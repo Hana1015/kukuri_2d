@@ -9,6 +9,7 @@ mod ops;
 mod render;
 #[cfg(test)]
 mod tests;
+mod video;
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -20,6 +21,7 @@ use crate::doc::Doc;
 use crate::inspect::ListOpts;
 use crate::ops::Op;
 use crate::render::{Bg, ShotOpts};
+use crate::video::{MotionSource, ScriptTimeline, VideoOpts};
 
 const HELP_MAIN: &str = "\
 kukuri — minimal headless CLI for 2D puppet models (.aom/.moc3/.cmo3/.psd)
@@ -28,12 +30,34 @@ Usage:
   kukuri info   <model> [--json]
   kukuri list   <model> <parts|meshes|deformers|params|anims|exprs> [--part ID] [--search Q] [--limit N] [--tree] [--json]
   kukuri shot   <model> [-o OUT.png] [-w PX] [--param ID=VAL]... [--expr NAME] [--part ID] [--mesh ID] [--crop] [--bg COLOR] [--poses SPEC --grid N] [--cpu]
+  kukuri video  <model> [-o OUT.mp4|gif|webm|mov] [-w PX] [--fps N] [--duration SEC] [--anim NAME|--motion FILE|--script JSON|--poses SPEC] [--bg COLOR] [--audio FILE] [--cpu]
   kukuri part   <model> <create|delete|delete-mesh|move|rename|show|hide|opacity|order|spread-orders|mask|color|offscreen> ... [-o OUT.aom]
   kukuri rig    <model> <add-param|del-param|add-deformer|del-deformer|parent|add-keys|del-key|translate|rotate|scale> ... [-o OUT.aom]
   kukuri patch  <model> <ops.json|-> [-o OUT.aom] [--json]
   kukuri export <model> <out> [--format aom|moc3|cmo3] [--version 5.0] [--name STEM]
 
 Run `kukuri <cmd> --help` for concise options.";
+
+const HELP_VIDEO: &str = "\
+Usage: kukuri video <model> [options]
+  -o, --out PATH        Output file (.mp4, .webm, .mov, .gif) or dir for PNG frames (default: video.mp4)
+  --frames              Write numbered PNG frames into -o directory (no ffmpeg needed)
+  -w, --width PX        Output width in pixels (default: 512)
+  --fps N               Frames per second (default: animation fps or 30)
+  --duration SEC        Duration in seconds (default: animation/script duration or 3.0)
+  --anim NAME           Play an embedded animation scene
+  --motion FILE         Play an external .motion3.json file
+  --script FILE|-       Play a JSON keyframe timeline (file or stdin '-')
+  --poses SPEC          Smoothly transition semicolon-separated poses across --duration
+  --param ID=VAL        Base parameter override (repeatable)
+  --expr NAME           Base expression override
+  --part ID | --mesh ID Isolate a part or mesh (combine with --crop)
+  --crop                Crop tightly to visible/filtered bounds
+  --bg COLOR            Background (default: white for .mp4, transparent otherwise)
+  --audio FILE          Mux audio track into .mp4/.webm/.mov
+  --ffmpeg PATH         Path to ffmpeg binary (default: ffmpeg on PATH)
+  --aa 1..4 | --cpu     CPU supersampling factor / force CPU rasterizer
+  --json                Emit compact JSON metadata";
 
 const HELP_SHOT: &str = "\
 Usage: kukuri shot <model> [options]
@@ -124,6 +148,7 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
         "info" => cmd_info(rest),
         "list" | "ls" => cmd_list(rest),
         "shot" | "render" => cmd_shot(rest),
+        "video" | "vid" => cmd_video(rest),
         "part" => cmd_part(rest),
         "rig" => cmd_rig(rest),
         "patch" => cmd_patch(rest),
@@ -309,6 +334,124 @@ fn cmd_shot(args: &[String]) -> Result<String, String> {
     } else {
         Ok(format!("wrote {} ({}x{}, {})", out_path.display(), img.width, img.height, img.backend))
     }
+}
+
+fn cmd_video(args: &[String]) -> Result<String, String> {
+    if args.is_empty() || has_help(args) {
+        return Ok(HELP_VIDEO.into());
+    }
+    let mut model_path: Option<PathBuf> = None;
+    let mut json_out = false;
+    let mut opts = VideoOpts::default();
+    let mut poses: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let Some(a) = args.get(i).map(String::as_str) else { break };
+        match a {
+            "-o" | "--out" => opts.out = PathBuf::from(next_val(args, &mut i, "-o")?),
+            "--frames" => opts.frames_dir = true,
+            "-w" | "--width" => {
+                let v = next_val(args, &mut i, "-w")?;
+                opts.width = v.parse().map_err(|_| format!("invalid --width '{v}'"))?;
+            }
+            "--fps" => {
+                let v = next_val(args, &mut i, "--fps")?;
+                opts.fps = Some(v.parse().map_err(|_| format!("invalid --fps '{v}'"))?);
+            }
+            "--duration" | "-d" => {
+                opts.duration = Some(parse_f32(next_val(args, &mut i, "--duration")?, "duration")?);
+            }
+            "--anim" => {
+                opts.source = MotionSource::Anim(next_val(args, &mut i, "--anim")?.to_string());
+            }
+            "--motion" => {
+                opts.source =
+                    MotionSource::MotionFile(PathBuf::from(next_val(args, &mut i, "--motion")?));
+            }
+            "--script" => {
+                let src = next_val(args, &mut i, "--script")?;
+                let text = if src == "-" {
+                    let mut buf = String::new();
+                    std::io::stdin().read_to_string(&mut buf).map_err(|e| format!("stdin: {e}"))?;
+                    buf
+                } else {
+                    std::fs::read_to_string(src).map_err(|e| format!("{src}: {e}"))?
+                };
+                let parsed: ScriptTimeline =
+                    serde_json::from_str(&text).map_err(|e| format!("invalid script JSON: {e}"))?;
+                opts.source = MotionSource::Script(parsed);
+            }
+            "--poses" => {
+                let v = next_val(args, &mut i, "--poses")?;
+                for p in v.split(';') {
+                    let t = p.trim();
+                    if !t.is_empty() {
+                        poses.push(t.to_string());
+                    }
+                }
+            }
+            "--pose" => {
+                poses.push(next_val(args, &mut i, "--pose")?.to_string());
+            }
+            "--param" | "-p" => {
+                let v = next_val(args, &mut i, "--param")?;
+                opts.params.push(render::parse_param_pair(v)?);
+            }
+            "--expr" => opts.expr = Some(next_val(args, &mut i, "--expr")?.to_string()),
+            "--part" => opts.part = Some(next_val(args, &mut i, "--part")?.to_string()),
+            "--mesh" => opts.mesh = Some(next_val(args, &mut i, "--mesh")?.to_string()),
+            "--crop" => opts.crop = true,
+            "--bg" => opts.bg = Some(Bg::parse(next_val(args, &mut i, "--bg")?)?),
+            "--audio" => opts.audio = Some(PathBuf::from(next_val(args, &mut i, "--audio")?)),
+            "--ffmpeg" => opts.ffmpeg = Some(PathBuf::from(next_val(args, &mut i, "--ffmpeg")?)),
+            "--aa" => {
+                let v = next_val(args, &mut i, "--aa")?;
+                opts.aa = v.parse().map_err(|_| format!("invalid --aa '{v}'"))?;
+            }
+            "--cpu" => opts.cpu = true,
+            "--json" => json_out = true,
+            s if s.starts_with('-') => return Err(format!("unknown flag '{s}'")),
+            s => {
+                if model_path.is_none() {
+                    model_path = Some(PathBuf::from(s));
+                } else {
+                    return Err(format!("unexpected argument '{s}'"));
+                }
+            }
+        }
+        i += 1;
+    }
+
+    if !poses.is_empty() {
+        opts.source = MotionSource::Poses(poses);
+    }
+
+    let model_path = model_path.ok_or("model path is required")?;
+    let doc = Doc::load(&model_path)?;
+    let res = video::render_video(&doc, &opts)?;
+
+    if json_out {
+        return serde_json::to_string(&json!({
+            "out": res.out.display().to_string(),
+            "width": res.width,
+            "height": res.height,
+            "fps": res.fps,
+            "frames": res.frames,
+            "duration": res.duration,
+            "backend": res.backend,
+        }))
+        .map_err(|e| e.to_string());
+    }
+    Ok(format!(
+        "wrote {} ({}x{}, {} fps, {} frames, {:.2}s, {})",
+        res.out.display(),
+        res.width,
+        res.height,
+        res.fps,
+        res.frames,
+        res.duration,
+        res.backend
+    ))
 }
 
 fn cmd_part(args: &[String]) -> Result<String, String> {

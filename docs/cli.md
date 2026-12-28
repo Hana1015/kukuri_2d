@@ -3,10 +3,10 @@
 `kukuri` (`apps/kukuri-cli`) is a minimal, token-efficient headless CLI for inspecting, screenshotting, and editing 2D puppet models (`.aom`, `.moc3`/`.model3.json`, `.cmo3`, `.psd`/`.kra`/`.clip`, `.png`/`.jpg`) without launching the GUI editor.
 
 Designed to keep AI agent context clean:
-- **7 top-level commands** and a **12-line `--help`**.
+- **8 top-level commands** and a **13-line `--help`**.
 - **Capped, single-line TSV output** by default (`--limit 80`, `--part`, `--search`, `--tree`) with optional `--json`.
 - **Single-call batch edits** (`kukuri patch`) to apply many part/rig operations in one pass.
-- **GPU offscreen screenshots** (`ayatsuri-render` + MSAA) with automatic multi-threaded CPU fallback, **isolated `--part`/`--mesh` + `--crop`**, and **multi-pose contact sheets (`--poses` + `--grid`)** so agents can inspect multiple poses in one image.
+- **GPU offscreen screenshots & video/GIF** (`ayatsuri-render` + MSAA) with automatic multi-threaded CPU fallback, **isolated `--part`/`--mesh` + `--crop`**, **multi-pose contact sheets (`--poses` + `--grid`)**, and **headless `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence rendering** (`kukuri video`).
 
 ## Build
 
@@ -29,6 +29,13 @@ kukuri shot model.aom -o full.png -w 512 --bg white
 kukuri shot model.aom -o head.png -w 512 --part PartHead --crop
 kukuri shot model.aom -o poses.png -w 1024 \
   --poses "default;ParamAngleX=-30;ParamAngleX=30;ParamEyeLOpen=0,ParamEyeROpen=0" --grid 2
+
+# 2b. Video / GIF: auto showcase, inline poses, JSON keyframe script, or embedded anim
+kukuri video model.aom -o demo.mp4 -w 640 --fps 30 --duration 3.0
+kukuri video model.aom -o demo.gif -w 480 --fps 20 \
+  --poses "default;ParamAngleZ=20,ParamEyeLOpen=0;ParamAngleX=-25;default" --duration 3.0
+kukuri video model.aom -o clip.webm --script timeline.json --bg transparent
+kukuri video model.aom -o idle.mp4 --anim Idle --audio voice.wav
 
 # 3. Part & mesh editing (saves .aom in place, or pass -o out.aom)
 kukuri part model.aom create PartAcc --name "Accessory" --parent PartHead
