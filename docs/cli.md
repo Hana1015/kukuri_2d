@@ -45,15 +45,16 @@ kukuri part model.aom opacity MeshBlush 0.6 --param ParamBlush=1
 kukuri part model.aom order MeshHair +20
 kukuri part model.aom mask MeshIris --set MeshEyeWhite
 
-# 4. Rigging (deformers, mesh subdivision, warp deformation)
+# 4. Rigging (deformers, mesh subdivision, exact warp grids, physics)
 kukuri rig model.aom add-param ParamTilt --min -30 --default 0 --max 30
 kukuri rig model.aom subdivide EyeWhiteL --times 3
-kukuri rig model.aom add-deformer warp WarpEyeL --objects EyeWhiteL --rows 4 --cols 4
+kukuri rig model.aom add-deformer warp WarpEyeL --objects EyeWhiteL --rows 4 --cols 8 --bounds -0.1,-0.1,0.1,0.1
 kukuri rig model.aom add-keys WarpEyeL ParamEyeLOpen --keys 0,0.5,1
 kukuri rig model.aom deform-warp WarpEyeL --sy 0.02 --py 0.72 --param ParamEyeLOpen=0
-kukuri rig model.aom add-deformer rotation RotHead --objects MeshFace,MeshHair
+kukuri rig model.aom add-deformer rotation RotHead --objects MeshFace,MeshHair --pivot 0.0,0.02
 kukuri rig model.aom add-keys RotHead ParamAngleX --keys -30,0,30
 kukuri rig model.aom rotate RotHead --deg 15 --param ParamAngleX=30
+kukuri rig model.aom set-physics physics.physics3.json
 
 # 5. Batch JSON patch (file or stdin '-')
 kukuri patch model.aom ops.json -o edited.aom
@@ -76,9 +77,12 @@ Accepts either a top-level JSON array `[...]` or `{ "ops": [...] }`:
     { "op": "hide", "target": "PartGlasses" },
     { "op": "set-opacity", "target": "MeshBlush", "opacity": 0.7 },
     { "op": "set-order", "target": "MeshHair", "delta": 10 },
-    { "op": "create-deformer", "kind": "rotation", "id": "RotHead", "objects": ["MeshFace"] },
+    { "op": "create-deformer", "kind": "rotation", "id": "RotHead", "objects": ["MeshFace"], "pivot": [0.0, 0.02] },
+    { "op": "create-deformer", "kind": "warp", "id": "WarpEyeL", "objects": ["EyeWhiteL"], "rows": 4, "cols": 8, "bounds": [-0.1, -0.1, 0.1, 0.1] },
     { "op": "add-keys", "target": "RotHead", "param": "ParamAngleX", "keys": [-30, 0, 30] },
-    { "op": "rotate", "target": "RotHead", "deg": 12.0, "params": { "ParamAngleX": 30 } }
+    { "op": "rotate", "target": "RotHead", "deg": 12.0, "params": { "ParamAngleX": 30 } },
+    { "op": "deform-warp", "target": "WarpEyeL", "points": [{ "row": 0, "col": 0, "x": -0.1, "y": -0.05 }], "params": { "ParamEyeLOpen": 0 } },
+    { "op": "set-physics", "file": "physics.physics3.json" }
   ]
 }
 ```

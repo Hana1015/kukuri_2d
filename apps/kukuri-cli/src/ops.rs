@@ -120,6 +120,10 @@ pub enum Op {
         #[serde(default)]
         cols: Option<u32>,
         #[serde(default)]
+        pivot: Option<[f32; 2]>,
+        #[serde(default)]
+        bounds: Option<[f32; 4]>,
+        #[serde(default)]
         name: Option<String>,
     },
     DeleteDeformer {
@@ -188,6 +192,12 @@ pub enum Op {
         #[serde(default)]
         params: Option<BTreeMap<String, f32>>,
     },
+    SetPhysics {
+        #[serde(default)]
+        file: Option<String>,
+        #[serde(default)]
+        json: Option<Value>,
+    },
 }
 
 fn default_subdivide_times() -> u32 {
@@ -202,6 +212,10 @@ pub struct WarpPointMove {
     pub dx: f32,
     #[serde(default)]
     pub dy: f32,
+    #[serde(default)]
+    pub x: Option<f32>,
+    #[serde(default)]
+    pub y: Option<f32>,
 }
 
 #[derive(Deserialize)]
@@ -542,9 +556,9 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
             remap_param_display(doc, &old_ids);
             Ok(format!("del-param {target}"))
         }
-        Op::CreateDeformer { kind, id, objects, rows, cols, name } => {
-            if objects.is_empty() {
-                return Err("add-deformer requires at least one object".into());
+        Op::CreateDeformer { kind, id, objects, rows, cols, pivot, bounds, name } => {
+            if objects.is_empty() && bounds.is_none() {
+                return Err("add-deformer requires at least one object or bounds".into());
             }
             let mut children = Vec::with_capacity(objects.len());
             for ok in objects {
@@ -555,7 +569,14 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
                     rows: rows.unwrap_or(5).clamp(1, 64),
                     cols: cols.unwrap_or(5).clamp(1, 64),
                 },
-                "rotation" | "rot" => NewDeformer::Rotation { origin: None },
+                "rotation" | "rot" => {
+                    if let Some([px, py]) = pivot
+                        && (!px.is_finite() || !py.is_finite())
+                    {
+                        return Err("pivot coordinates must be finite".into());
+                    }
+                    NewDeformer::Rotation { origin: pivot.map(|[x, y]| (x, y)) }
+                }
                 other => {
                     return Err(format!(
                         "deformer kind must be 'warp' or 'rotation', not '{other}'"
@@ -568,18 +589,74 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
                 doc.payload.model.art_meshes.iter().map(|m| m.id.clone()).collect();
             let old_def_ids: Vec<String> =
                 doc.payload.model.deformers.iter().map(|d| d.id.clone()).collect();
-            let idx = edit::create_deformer(
-                &mut doc.payload.model,
-                new_kind,
-                &children,
-                None,
-                (0.0, 0.0, 0.0, 0.0),
-                None,
-                id.clone(),
-            )
-            .ok_or_else(|| {
-                format!("could not create deformer '{id}' (check unique id and valid objects)")
-            })?;
+            let idx = if let Some([x0, y0, x1, y1]) = bounds {
+                if !x0.is_finite()
+                    || !y0.is_finite()
+                    || !x1.is_finite()
+                    || !y1.is_finite()
+                    || x1 <= x0
+                    || y1 <= y0
+                {
+                    return Err(
+                        "bounds must be finite [x0, y0, x1, y1] with x1 > x0, y1 > y0".into()
+                    );
+                }
+                let shared_parent = children.first().and_then(|&c| match c {
+                    edit::Child::Mesh(m) => {
+                        doc.payload.model.art_meshes.get(m).and_then(|x| x.parent_deformer)
+                    }
+                    edit::Child::Deformer(d) => {
+                        doc.payload.model.deformers.get(d).and_then(|x| x.parent_deformer)
+                    }
+                });
+                let first_part = children.first().and_then(|&c| match c {
+                    edit::Child::Mesh(m) => {
+                        doc.payload.model.art_meshes.get(m).and_then(|x| x.parent_part)
+                    }
+                    edit::Child::Deformer(d) => {
+                        doc.payload.model.deformers.get(d).and_then(|x| x.parent_part)
+                    }
+                });
+                // Compensate for create_deformer's 5% padding on each side (1.1x total)
+                // so grid endpoints land exactly on [x0, y0, x1, y1].
+                let (cx, cy) = ((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+                let (hw, hh) = ((x1 - x0) / 2.2, (y1 - y0) / 2.2);
+                let created = edit::create_deformer(
+                    &mut doc.payload.model,
+                    new_kind,
+                    &[],
+                    shared_parent,
+                    (cx - hw, cy - hh, cx + hw, cy + hh),
+                    first_part,
+                    id.clone(),
+                )
+                .ok_or_else(|| {
+                    format!("could not create deformer '{id}' (check unique id and bounds)")
+                })?;
+                for ok in objects {
+                    let child = doc.find_child(ok)?;
+                    let di = doc
+                        .find_deformer(id)
+                        .ok_or_else(|| format!("created deformer '{id}' missing"))?;
+                    if edit::set_parent(&mut doc.payload.model, child, Some(di)).is_none() {
+                        return Err(format!("could not parent '{ok}' into '{id}'"));
+                    }
+                }
+                doc.find_deformer(id).unwrap_or(created)
+            } else {
+                edit::create_deformer(
+                    &mut doc.payload.model,
+                    new_kind,
+                    &children,
+                    None,
+                    (0.0, 0.0, 0.0, 0.0),
+                    None,
+                    id.clone(),
+                )
+                .ok_or_else(|| {
+                    format!("could not create deformer '{id}' (check unique id and valid objects)")
+                })?
+            };
             remap_display_after_structural(doc, &old_part_ids, &old_mesh_ids, &old_def_ids);
             if let Some(label) = name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 let count = doc.payload.model.deformers.len();
@@ -817,11 +894,22 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
                             }
                         }
                     }
-                }
-                for pm in points {
-                    if pm.row <= rows && pm.col <= cols {
-                        let idx = (pm.row as usize) * row_stride + (pm.col as usize);
-                        moves.push((idx, pm.dx, pm.dy));
+                    for pm in points {
+                        if pm.row <= rows && pm.col <= cols {
+                            let idx = (pm.row as usize) * row_stride + (pm.col as usize);
+                            let cur = pairs.get(idx).copied().unwrap_or([0.0, 0.0]);
+                            let ddx = match pm.x {
+                                Some(tx) if tx.is_finite() => tx - cur[0],
+                                _ => pm.dx,
+                            };
+                            let ddy = match pm.y {
+                                Some(ty) if ty.is_finite() => ty - cur[1],
+                                _ => pm.dy,
+                            };
+                            if ddx.is_finite() && ddy.is_finite() {
+                                moves.push((idx, ddx, ddy));
+                            }
+                        }
                     }
                 }
                 if !moves.is_empty() {
@@ -829,6 +917,20 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
                 }
             }
             Ok(format!("deform-warp {target}"))
+        }
+        Op::SetPhysics { file, json } => {
+            let bytes = if let Some(path) = file {
+                std::fs::read(path).map_err(|e| format!("{path}: {e}"))?
+            } else if let Some(val) = json {
+                serde_json::to_vec(val).map_err(|e| format!("invalid physics JSON: {e}"))?
+            } else {
+                return Err("set-physics requires 'file' or 'json'".into());
+            };
+            let rig =
+                ayatsuri_import::from_physics3(&bytes).map_err(|e| format!("physics3: {e}"))?;
+            let groups = rig.groups.len();
+            doc.payload.model.physics = Some(rig);
+            Ok(format!("set-physics ({groups} groups)"))
         }
     }
 }

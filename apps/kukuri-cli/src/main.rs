@@ -760,6 +760,8 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
             objects,
             rows,
             cols,
+            pivot: None,
+            bounds: None,
             name,
         },
         "del-deformer" => Op::DeleteDeformer {
