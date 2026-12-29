@@ -935,3 +935,73 @@ fn check_catches_baked_under_eye_residue_in_non_lash_layer() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_catches_inverted_anatomical_layer_order() {
+    let dir = temp_dir("check_layer_order");
+    let mut model = Model {
+        canvas: Canvas {
+            width: 100.0,
+            height: 100.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            pixels_per_unit: 1.0,
+        },
+        ..Model::default()
+    };
+    model.parts.push(Part {
+        id: "PartAll".into(),
+        parent_part: None,
+        visible: true,
+        enabled: true,
+        binding: Binding::default(),
+        draw_orders: vec![100.0],
+        offscreen: None,
+        blend_shapes: Vec::new(),
+    });
+    // Torso (ord=100) then Neck (ord=120 -> BUG: neck apron paints on top of opaque torso!)
+    model.art_meshes.push(quad_mesh(
+        "torso_kimono_upper",
+        Some(0),
+        [20.0, 40.0, 80.0, 90.0],
+        [0.05, 0.05, 0.45, 0.45],
+        100.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "neck",
+        Some(0),
+        [38.0, 30.0, 62.0, 65.0],
+        [0.55, 0.05, 0.95, 0.45],
+        120.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "face_base",
+        Some(0),
+        [25.0, 5.0, 75.0, 38.0],
+        [0.05, 0.55, 0.45, 0.95],
+        130.0,
+    ));
+
+    let payload = AomPayload {
+        meta: Meta { name: "order_check".into(), tool: "test".into(), ..Meta::default() },
+        model,
+        textures: vec![serde_bytes::ByteBuf::from(sample_atlas_png())],
+        ..AomPayload::default()
+    };
+    let path = dir.join("order.aom");
+    std::fs::write(&path, ayatsuri_format::write(&payload).unwrap()).unwrap();
+    let p = path.to_str().unwrap();
+
+    let err = run(&s(&["check", p, "--cpu"])).unwrap_err();
+    assert!(
+        err.contains("layer-order\tneck-above-torso"),
+        "expected layer-order neck-above-torso in: {err}"
+    );
+
+    // Fix draw order so neck renders behind torso -> PASS
+    run(&s(&["part", p, "order", "neck", "90"])).unwrap();
+    let ok = run(&s(&["check", p, "--cpu"])).unwrap();
+    assert!(ok.starts_with("PASS\t"), "expected PASS after fixing neck order, got: {ok}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

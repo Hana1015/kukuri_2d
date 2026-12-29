@@ -9,6 +9,7 @@
 //! - Mid-blink / mid-speech eyelid & lip misalignment (`eye-upper-leak`, `eye-lower-leak`,
 //!   `eye-line-gap`, `mouth-upper-leak`, `mouth-lower-leak`, `mouth-line-gap`)
 //! - Anatomical seam / joint detachment at extreme head/body/hair poses (`joint-detach`)
+//! - Inverted anatomical z-order such as `neck` painting over opaque collar/torso (`layer-order`)
 //! - Unsubdivided quad meshes inside curved Warp deformers (`low-subdiv`)
 //! - Unclipped iris/pupil/highlight/tongue meshes (`missing-clip`)
 //! - Non-finite deformer coordinates (`nan-deformer`) and missing hair physics (`no-physics`)
@@ -114,8 +115,9 @@ pub fn run_check(doc: &Doc, opts: &CheckOpts) -> Result<CheckReport, String> {
         check_contour_group(doc, &mut puppet, &mut gpu, &textures, g, &mut findings)?;
     }
 
-    // 3b. Anatomical joint continuity across extreme head/body/hair poses
+    // 3b. Anatomical joint continuity & z-order checks
     check_joint_continuity(doc, &mut puppet, &mut findings)?;
+    check_anatomical_layer_order(doc, &mut puppet, &mut gpu, &textures, &groups, &mut findings)?;
 
     // 4. Optional single compact auto-cropped face alignment sheet
     let sheet_out = if let Some(sheet_path) = &opts.sheet {
@@ -1285,6 +1287,124 @@ fn check_joint_continuity(
                 target: label.into(),
                 message: format!(
                     "coupled meshes separated by {gap:.1}px gap at {pose} (check parent hierarchy / shared C1 warp)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Anatomical Draw-Order Check (`layer-order`)
+// ---------------------------------------------------------------------------
+
+fn check_anatomical_layer_order(
+    doc: &Doc,
+    puppet: &mut Puppet,
+    gpu: &mut Option<GpuOffscreen>,
+    textures: &[TexData],
+    groups: &[ContourGroup],
+    out: &mut Vec<Finding>,
+) -> Result<(), String> {
+    doc.reset_params(puppet);
+    puppet.update();
+
+    let n = doc.payload.model.art_meshes.len();
+    let mut rank: Vec<Option<usize>> = vec![None; n];
+    for (r, d) in puppet.drawables().enumerate() {
+        if let Some(slot) = rank.get_mut(d.mesh) {
+            *slot = Some(r);
+        }
+    }
+    let rank_of = |idx: usize| rank.get(idx).copied().flatten();
+
+    let find_first = |pred: &dyn Fn(&str) -> bool| find_mesh_by_pred(doc, pred);
+    let face = find_first(&|s| s.contains("face_base") || s == "facebase" || s == "meshface");
+    let neck = find_first(&|s| s == "neck" || s.ends_with("_neck") || s == "meshneck");
+    let torso = find_first(&|s| {
+        s.contains("torso") || s == "bodytorso" || s == "body_torso" || s == "meshbody"
+    });
+    let hair_back =
+        find_first(&|s| s.contains("hair_back_base") || s == "hair_back" || s == "backhair");
+    let ear_r =
+        find_first(&|s| s.contains("ear") && !s.contains("tear") && mesh_side(s) == Some('R'));
+    let ear_l =
+        find_first(&|s| s.contains("ear") && !s.contains("tear") && mesh_side(s) == Some('L'));
+
+    let mut strict_pairs: Vec<(&'static str, usize, usize)> = Vec::new();
+    if let (Some(b), Some(f)) = (neck, face) {
+        strict_pairs.push(("neck-above-face", b, f));
+    }
+    if let (Some(b), Some(f)) = (ear_r, face) {
+        strict_pairs.push(("earR-above-face", b, f));
+    }
+    if let (Some(b), Some(f)) = (ear_l, face) {
+        strict_pairs.push(("earL-above-face", b, f));
+    }
+    if let (Some(b), Some(f)) = (hair_back, face) {
+        strict_pairs.push(("hair-back-above-face", b, f));
+    }
+    if let (Some(b), Some(f)) = (hair_back, torso) {
+        strict_pairs.push(("hair-back-above-torso", b, f));
+    }
+    for g in groups {
+        if g.kind == GroupKind::Eye
+            && let Some(u) = g.upper_mesh
+        {
+            strict_pairs.push(("sclera-above-upper-lash", g.cavity_mesh, u));
+        }
+    }
+
+    for (code_lbl, back_idx, front_idx) in strict_pairs {
+        let (Some(rb), Some(rf)) = (rank_of(back_idx), rank_of(front_idx)) else { continue };
+        let overlap = matches!(
+            (mesh_canvas_aabb(puppet, back_idx), mesh_canvas_aabb(puppet, front_idx)),
+            (Some(ba), Some(bb)) if aabb_gap_px(ba, bb) <= 1.0
+        );
+        if overlap && rb > rf {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "layer-order",
+                target: code_lbl.into(),
+                message: format!(
+                    "`{}` (rank {rb}) renders in front of `{}` (rank {rf}); move it lower in draw order",
+                    doc.mesh_name(back_idx),
+                    doc.mesh_name(front_idx)
+                ),
+            });
+        }
+    }
+
+    // Flag `neck` drawn in front of `torso` when opaque neck pixels cover >=20% of neck area
+    // over opaque torso/collar pixels (avoids false positives on transparent V-neck cutouts).
+    if let (Some(nk), Some(tr)) = (neck, torso)
+        && let (Some(rn), Some(rt)) = (rank_of(nk), rank_of(tr))
+        && rn > rt
+        && let Some(rect) = mesh_canvas_bbox(puppet, &[nk])
+    {
+        let (w, h, nk_a) = render_single_alpha(gpu, puppet, textures, rect, nk, 96)?;
+        let (_, _, tr_a) = render_single_alpha(gpu, puppet, textures, rect, tr, 96)?;
+        let total_px = (w as usize) * (h as usize);
+        let mut nk_opaque = 0usize;
+        let mut both_opaque = 0usize;
+        for i in 0..total_px {
+            if nk_a.get(i).copied().unwrap_or(0) >= 128 {
+                nk_opaque += 1;
+                if tr_a.get(i).copied().unwrap_or(0) >= 128 {
+                    both_opaque += 1;
+                }
+            }
+        }
+        if nk_opaque > 0 && (both_opaque as f32) / (nk_opaque as f32) >= 0.20 {
+            let pct = 100.0 * (both_opaque as f32) / (nk_opaque as f32);
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "layer-order",
+                target: "neck-above-torso".into(),
+                message: format!(
+                    "`{}` (rank {rn}) renders in front of `{}` (rank {rt}) covering {pct:.0}% of neck over opaque collar/torso; place neck behind torso",
+                    doc.mesh_name(nk),
+                    doc.mesh_name(tr)
                 ),
             });
         }

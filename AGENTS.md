@@ -16,6 +16,7 @@ kukuri check model_rigged.aom --strict --sheet face_verify.png
 - `eye-lower-lash-wrong-dir` / `eye-upper-lash-wrong-dir` / `eye-lash-not-closing`: inverted-sign lower lash drifting downward instead of upward toward the closing curve, or static eyelids when closing
 - `eye-upper-leak` / `eye-lower-leak` / `eye-line-gap` & `mouth-*`: sclera/cavity protruding past or detaching from `UpperLash`/`LowerLash`/`MouthUpperLip`/`MouthLowerLip` across intermediate blink/speech steps (`0.25`, `0.5`, `0.75`, `1.0`)
 - `joint-detach`: coupled anatomical meshes (`neck-face`, `neck-torso`, `torso-obi`, `obi-skirt`, `side-hair-R/L`) separating into a visible gap at extreme head/body/hair poses
+- `layer-order`: inverted anatomical z-order (e.g., `neck` painting an extended under-collar apron on top of opaque `torso`, `neck`/`ear`/`hair_back` drawn in front of `face_base`, or `sclera` drawn in front of `eyelash_upper`)
 - `low-subdiv`: unsubdivided quad meshes (`< 9` vertices) inside curved Warp deformers
 - `missing-clip`: unclipped `Iris*` / `Eye*Highlight*` / `MouthTongue` meshes
 - `nan-deformer` / `no-physics`: broken coordinates or hair/wisteria/sleeve sway parameters without `.physics3.json`
