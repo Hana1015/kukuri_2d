@@ -36,6 +36,7 @@ kukuri video model.aom -o demo.mp4 -w 640 --fps 30 --duration 3.0
 kukuri video model.aom -o demo.gif -w 480 --fps 20 \
   --poses "default;ParamAngleZ=20,ParamEyeLOpen=0;ParamAngleX=-25;default" --duration 3.0
 kukuri video model.aom -o clip.webm --script timeline.json --bg transparent
+kukuri video model.aom -o showcase.mp4 --script timeline.json --bg-image backdrop.png
 kukuri video model.aom -o idle.mp4 --anim Idle --audio voice.wav
 
 # 3. Part & mesh editing (saves .aom in place, or pass -o out.aom)

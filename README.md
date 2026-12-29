@@ -34,7 +34,7 @@ Inspect, rig, validate, render screenshots & videos, and export Live2D-compatibl
 | `kukuri list` | Filtered single-line TSV/JSON listing of `parts`, `meshes`, `params`, `deformers`, `anims`, `expressions` (`--tree`, `--part`, `--search`, `--limit`) |
 | `kukuri check` | Zero-vision-token rig & contour alignment validator (`--strict`, optional 1-shot auto-cropped face `--sheet OUT.png`) |
 | `kukuri shot` | Headless PNG/JPEG screenshots: full model, isolated `--part`/`--mesh` + `--crop`, custom `--param`, or multi-pose `--poses`/`--grid` contact sheets |
-| `kukuri video` | Headless `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence rendering with `--script` JSON timelines, `--poses`, embedded `--anim`, `.motion3.json`, `--audio`, and live `.physics3.json` simulation |
+| `kukuri video` | Headless `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence rendering with `--script` JSON timelines (including animated `camera` zoom/pan), `--bg-image`, `--poses`, embedded `--anim`, `.motion3.json`, `--audio`, and live `.physics3.json` simulation |
 | `kukuri part` | Create/rename/move/hide/show parts & meshes, set opacity (base or keyed), draw order, and clipping masks |
 | `kukuri rig` | Add parameters, subdivide meshes, create rotation/warp deformers (`--pivot`, `--bounds`), add keyforms, deform warps, rotate deformers, and attach `.physics3.json` |
 | `kukuri patch` | Apply a batch JSON array (file or stdin `-`) of part, rig, exact warp-coordinate, and physics operations in a single call |
@@ -91,10 +91,13 @@ kukuri export character_rigged.aom dist/character.cmo3
 When AI agents rig eyes and mouths from layered artwork, independent squash factors often leave visible sclera/mouth-cavity leaks or detached eyelid/lip lines across blink and speech frames. `kukuri check` evaluates the actual deformed mesh geometry across intermediate blink/speech keyframes (`0.0`, `0.25`, `0.5`, `0.75`, `1.0`) and flags issues in plain text:
 
 - `eye-closed-leak` / `mouth-closed-leak` — sclera or mouth cavity remains visible at `open = 0.0`
+- `eye-closed-double-line` / `mouth-closed-double-line` / `eye-closed-residue` — lower lash/lip left behind visibly (`alpha >= 25`) below the upper line while closed, or dark under-eye lash residue baked into `cheek_blush`/`face_base`
+- `eye-lower-lash-wrong-dir` / `eye-upper-lash-wrong-dir` / `eye-lash-not-closing` — inverted-sign lower lash drifting downward instead of upward when closing, or static eyelids when only sclera fades
 - `eye-upper-leak` / `eye-lower-leak` / `eye-line-gap` & `mouth-*` — sclera/cavity protruding past or separating from lash/lip contours at intermediate frames
+- `joint-detach` — coupled anatomical meshes (`neck-face`, `neck-torso`, `torso-obi`, `obi-skirt`, `side-hair-R/L`) detaching into a gap at extreme poses
 - `low-subdiv` — unsubdivided quad meshes (`< 9` vertices) inside curved warp deformers
 - `missing-clip` — unclipped iris, eye highlight, or tongue meshes
-- `nan-deformer` / `no-physics` — invalid deformer coordinates or hair sway parameters without `.physics3.json`
+- `nan-deformer` / `no-physics` — invalid deformer coordinates or hair/wisteria/sleeve sway parameters without `.physics3.json`
 
 Use `--strict` to exit non-zero on warnings as well as errors, and `--sheet OUT.png` to generate a single auto-cropped 2x3 face contact sheet only after all geometric checks pass. Detailed rigging rules live in [`AGENTS.md`](AGENTS.md).
 

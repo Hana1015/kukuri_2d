@@ -17,7 +17,8 @@ use serde::Deserialize;
 
 use crate::doc::Doc;
 use crate::render::{
-    Bg, GpuOffscreen, ViewRect, apply_bg, apply_pose_spec, compute_view, draw_frame, resolve_filter,
+    Bg, GpuOffscreen, ViewRect, apply_bg, apply_pose_spec, composite_over_bg_image, compute_view,
+    draw_frame, load_bg_image_fitted, resolve_filter,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +63,23 @@ pub struct ScriptTimeline {
     pub fps: Option<u32>,
     #[serde(default = "default_interp")]
     pub interp: String,
+    #[serde(default)]
+    pub bg_image: Option<String>,
     pub keyframes: Vec<ScriptKey>,
 }
 
 fn default_interp() -> String {
     "smooth".into()
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+pub struct CameraKey {
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    #[serde(default)]
+    pub cx: Option<f32>,
+    #[serde(default)]
+    pub cy: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +89,8 @@ pub struct ScriptKey {
     pub params: BTreeMap<String, f32>,
     #[serde(default)]
     pub expr: Option<String>,
+    #[serde(default)]
+    pub camera: Option<CameraKey>,
 }
 
 pub enum MotionSource {
@@ -103,6 +118,7 @@ pub struct VideoOpts {
     pub mesh: Option<String>,
     pub crop: bool,
     pub bg: Option<Bg>,
+    pub bg_image: Option<PathBuf>,
     pub aa: usize,
     pub cpu: bool,
     pub audio: Option<PathBuf>,
@@ -124,6 +140,7 @@ impl Default for VideoOpts {
             mesh: None,
             crop: false,
             bg: None,
+            bg_image: None,
             aa: 2,
             cpu: false,
             audio: None,
@@ -143,9 +160,22 @@ pub struct VideoResult {
     pub backend: &'static str,
 }
 
+#[derive(Clone, Copy)]
+struct CamState {
+    zoom: f32,
+    cx: f32,
+    cy: f32,
+}
+
+impl Default for CamState {
+    fn default() -> Self {
+        Self { zoom: 1.0, cx: 0.5, cy: 0.5 }
+    }
+}
+
 enum Timeline {
     Anim(Animation),
-    Keys { keys: Vec<(f32, Vec<f32>)>, interp: InterpMode },
+    Keys { keys: Vec<(f32, Vec<f32>)>, cam_keys: Vec<(f32, CamState)>, interp: InterpMode },
     Showcase,
 }
 
@@ -182,11 +212,25 @@ pub fn render_video(doc: &Doc, opts: &VideoOpts) -> Result<VideoResult, String> 
     let mut gpu = if opts.cpu { None } else { GpuOffscreen::new(textures.clone()) };
     let backend = if gpu.is_some() { "gpu" } else { "cpu" };
 
-    // Determine stable viewport rect from default/first frame so camera never jitters.
+    // Determine stable base viewport rect from default/first frame so output dimensions stay constant.
     apply_frame_state(doc, &mut puppet, &timeline, opts, 0.0, duration, 0.0)?;
-    let rect: ViewRect = compute_view(&puppet, keep.as_ref(), opts.crop)?;
-    let (w, h, first_px) =
-        render_one(&mut gpu, &puppet, &textures, opts.width, rect, keep.as_ref(), opts.aa, bg)?;
+    let base_rect: ViewRect = compute_view(&puppet, keep.as_ref(), opts.crop)?;
+    let first_rect = apply_camera(base_rect, sample_camera(&timeline, 0.0));
+    let bg_img_path: Option<PathBuf> = opts.bg_image.clone().or_else(|| match &opts.source {
+        MotionSource::Script(s) => s.bg_image.as_ref().map(PathBuf::from),
+        _ => None,
+    });
+    let (w, h, mut first_px) =
+        draw_frame(&mut gpu, &puppet, &textures, opts.width, first_rect, keep.as_ref(), opts.aa)?;
+    let bg_fitted = match &bg_img_path {
+        Some(p) => Some(load_bg_image_fitted(p, w, h)?),
+        None => None,
+    };
+    if let Some(bg_px) = &bg_fitted {
+        composite_over_bg_image(&mut first_px, bg_px);
+    } else {
+        apply_bg(&mut first_px, bg);
+    }
 
     let mut sink = Sink::open(
         fmt,
@@ -194,7 +238,7 @@ pub fn render_video(doc: &Doc, opts: &VideoOpts) -> Result<VideoResult, String> 
         w,
         h,
         fps,
-        matches!(bg, Bg::Transparent),
+        matches!(bg, Bg::Transparent) && bg_fitted.is_none(),
         opts.audio.as_deref(),
         opts.ffmpeg.as_deref(),
     )?;
@@ -203,8 +247,18 @@ pub fn render_video(doc: &Doc, opts: &VideoOpts) -> Result<VideoResult, String> 
     for frame_idx in 1..total_frames {
         let t = frame_idx as f32 * dt;
         apply_frame_state(doc, &mut puppet, &timeline, opts, t, duration, dt)?;
-        let (fw, fh, px) =
-            render_one(&mut gpu, &puppet, &textures, opts.width, rect, keep.as_ref(), opts.aa, bg)?;
+        let frame_rect = apply_camera(base_rect, sample_camera(&timeline, t));
+        let (fw, fh, px) = render_one(
+            &mut gpu,
+            &puppet,
+            &textures,
+            opts.width,
+            frame_rect,
+            keep.as_ref(),
+            opts.aa,
+            bg,
+            bg_fitted.as_deref(),
+        )?;
         sink.push(fw, fh, px)?;
     }
     sink.finish()?;
@@ -220,6 +274,47 @@ pub fn render_video(doc: &Doc, opts: &VideoOpts) -> Result<VideoResult, String> 
     })
 }
 
+fn apply_camera(base: ViewRect, cam: CamState) -> ViewRect {
+    let z = cam.zoom.clamp(0.25, 16.0);
+    let rw = base.w / z;
+    let rh = base.h / z;
+    let center_x = base.x0 + base.w * cam.cx;
+    let center_y = base.y0 + base.h * cam.cy;
+    ViewRect { x0: center_x - rw * 0.5, y0: center_y - rh * 0.5, w: rw, h: rh }
+}
+
+fn sample_camera(timeline: &Timeline, t: f32) -> CamState {
+    let Timeline::Keys { cam_keys, interp, .. } = timeline else {
+        return CamState::default();
+    };
+    let Some((t0, c0)) = cam_keys.first() else {
+        return CamState::default();
+    };
+    if cam_keys.len() == 1 || t <= *t0 {
+        return *c0;
+    }
+    let idx = cam_keys.partition_point(|(kt, _)| *kt <= t);
+    let Some((ta, ca)) = cam_keys.get(idx.saturating_sub(1)) else {
+        return CamState::default();
+    };
+    let Some((tb, cb)) = cam_keys.get(idx) else {
+        return *ca;
+    };
+    let span = (tb - ta).max(1e-6);
+    let raw_u = ((t - ta) / span).clamp(0.0, 1.0);
+    let u = match interp {
+        InterpMode::Step => 0.0,
+        InterpMode::Linear => raw_u,
+        InterpMode::Smooth => 0.5 - 0.5 * (raw_u * std::f32::consts::PI).cos(),
+    };
+    CamState {
+        zoom: ca.zoom + (cb.zoom - ca.zoom) * u,
+        cx: ca.cx + (cb.cx - ca.cx) * u,
+        cy: ca.cy + (cb.cy - ca.cy) * u,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn render_one(
     gpu: &mut Option<GpuOffscreen>,
     puppet: &Puppet,
@@ -229,9 +324,14 @@ fn render_one(
     keep: Option<&std::collections::HashSet<usize>>,
     aa: usize,
     bg: Bg,
+    bg_image: Option<&[u8]>,
 ) -> Result<(u32, u32, Vec<u8>), String> {
     let (w, h, mut px) = draw_frame(gpu, puppet, textures, width, rect, keep, aa)?;
-    apply_bg(&mut px, bg);
+    if let Some(bg_px) = bg_image {
+        composite_over_bg_image(&mut px, bg_px);
+    } else {
+        apply_bg(&mut px, bg);
+    }
     Ok((w, h, px))
 }
 
@@ -272,6 +372,8 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
             }
             let interp = InterpMode::parse(&script.interp);
             let mut keys: Vec<(f32, Vec<f32>)> = Vec::with_capacity(script.keyframes.len());
+            let mut cam_keys: Vec<(f32, CamState)> = Vec::new();
+            let mut last_cam = CamState::default();
             let mut scratch = doc.puppet();
             for kf in &script.keyframes {
                 if !kf.t.is_finite() || kf.t < 0.0 {
@@ -291,12 +393,22 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
                 let snap: Vec<f32> =
                     (0..doc.payload.model.parameters.len()).map(|i| scratch.value(i)).collect();
                 keys.push((kf.t, snap));
+                if let Some(ck) = kf.camera {
+                    let next_cam = CamState {
+                        zoom: ck.zoom.unwrap_or(last_cam.zoom).clamp(0.25, 16.0),
+                        cx: ck.cx.unwrap_or(last_cam.cx),
+                        cy: ck.cy.unwrap_or(last_cam.cy),
+                    };
+                    last_cam = next_cam;
+                    cam_keys.push((kf.t, next_cam));
+                }
             }
             keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            cam_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
             let max_t = keys.last().map_or(3.0, |(t, _)| *t).max(0.1);
             let dur = script.duration.unwrap_or(max_t);
             let fps = script.fps.unwrap_or(30);
-            Ok((Timeline::Keys { keys, interp }, dur, fps))
+            Ok((Timeline::Keys { keys, cam_keys, interp }, dur, fps))
         }
         MotionSource::Poses(specs) => {
             if specs.is_empty() {
@@ -318,7 +430,7 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
                 let t = dur * (idx as f32 / denom);
                 keys.push((t, snap));
             }
-            Ok((Timeline::Keys { keys, interp: InterpMode::Smooth }, dur, 30))
+            Ok((Timeline::Keys { keys, cam_keys: Vec::new(), interp: InterpMode::Smooth }, dur, 30))
         }
     }
 }
@@ -357,7 +469,7 @@ fn apply_frame_state(
                 }
             }
         }
-        Timeline::Keys { keys, interp } => {
+        Timeline::Keys { keys, interp, .. } => {
             sample_key_table(puppet, keys, t, *interp);
         }
         Timeline::Showcase => {

@@ -473,7 +473,7 @@ fn video_renders_gif_png_frames_and_script_timeline() {
     let gif_bytes = std::fs::read(&gif).unwrap();
     assert!(gif_bytes.starts_with(b"GIF89a"), "not a valid GIF89a");
 
-    // PNG sequence via JSON script timeline
+    // PNG sequence via JSON script timeline with animated camera zoom/pan
     let script = dir.join("timeline.json");
     std::fs::write(
         &script,
@@ -482,8 +482,8 @@ fn video_renders_gif_png_frames_and_script_timeline() {
           "fps": 10,
           "interp": "smooth",
           "keyframes": [
-            { "t": 0.0, "params": { "ParamAngleX": -20 } },
-            { "t": 0.2, "params": { "ParamAngleX": 20 } },
+            { "t": 0.0, "camera": { "zoom": 2.0, "cx": 0.5, "cy": 0.35 }, "params": { "ParamAngleX": -20 } },
+            { "t": 0.2, "camera": { "zoom": 1.0, "cx": 0.5, "cy": 0.5 }, "params": { "ParamAngleX": 20 } },
             { "t": 0.4, "params": { "ParamAngleX": 0 } }
           ]
         }"#,
@@ -622,17 +622,66 @@ fn check_catches_misaligned_eye_and_passes_aligned_rig() {
     assert!(bad_err.contains("low-subdiv"), "expected low-subdiv in: {bad_err}");
     assert!(bad_err.contains("missing-clip"), "expected missing-clip in: {bad_err}");
     assert!(bad_err.contains("eye-closed-leak"), "expected eye-closed-leak in: {bad_err}");
+    assert!(bad_err.contains("eye-closed-double-line"), "expected double-line in: {bad_err}");
+    assert!(bad_err.contains("eye-lash-not-closing"), "expected lash-not-closing in: {bad_err}");
 
-    // Now fix all 3 defects: subdivide, clip IrisL to EyeWhiteL, fade EyeWhiteL at Open=0
+    // Test inverted-sign lower lash bug (drifting downward while closing)
+    let bad_dir_ops = dir.join("bad_dir.json");
+    std::fs::write(
+        &bad_dir_ops,
+        r#"{
+          "ops": [
+            { "op": "subdivide", "target": "EyeWhiteL", "times": 2 },
+            { "op": "subdivide", "target": "UpperLashL", "times": 2 },
+            { "op": "subdivide", "target": "LowerLashL", "times": 2 },
+            { "op": "set-masks", "mesh": "IrisL", "masks": ["EyeWhiteL"] },
+            { "op": "add-keys", "target": "EyeWhiteL", "param": "ParamEyeLOpen", "keys": [0.0, 0.1, 1.0] },
+            { "op": "set-opacity", "target": "EyeWhiteL", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpUpL", "objects": ["UpperLashL"], "rows": 2, "cols": 2 },
+            { "op": "add-keys", "target": "WarpUpL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpUpL", "dy": 22.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpLoL", "objects": ["LowerLashL"], "rows": 2, "cols": 2 },
+            { "op": "add-keys", "target": "WarpLoL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpLoL", "dy": 10.0, "params": { "ParamEyeLOpen": 0.0 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let bad_dir_path = dir.join("bad_dir_eye.aom");
+    run(&s(&["patch", bm, bad_dir_ops.to_str().unwrap(), "-o", bad_dir_path.to_str().unwrap()]))
+        .unwrap();
+    let dir_err = run(&s(&["check", bad_dir_path.to_str().unwrap(), "--cpu"])).unwrap_err();
+    assert!(
+        dir_err.contains("eye-lower-lash-wrong-dir"),
+        "expected eye-lower-lash-wrong-dir in: {dir_err}"
+    );
+    assert!(
+        dir_err.contains("eye-closed-double-line"),
+        "expected eye-closed-double-line in: {dir_err}"
+    );
+
+    // Now fix all defects: subdivide, clip IrisL, move UpperLashL down + LowerLashL up onto closing line and fade both sclera & lower lash at Open=0
     let fix_ops = dir.join("fix.json");
     std::fs::write(
         &fix_ops,
         r#"{
           "ops": [
             { "op": "subdivide", "target": "EyeWhiteL", "times": 2 },
+            { "op": "subdivide", "target": "UpperLashL", "times": 2 },
+            { "op": "subdivide", "target": "LowerLashL", "times": 2 },
             { "op": "set-masks", "mesh": "IrisL", "masks": ["EyeWhiteL"] },
             { "op": "add-keys", "target": "EyeWhiteL", "param": "ParamEyeLOpen", "keys": [0.0, 0.1, 1.0] },
-            { "op": "set-opacity", "target": "EyeWhiteL", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } }
+            { "op": "set-opacity", "target": "EyeWhiteL", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "add-keys", "target": "WarpEyeWhiteL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpEyeWhiteL", "scale_y": 0.05, "pivot_y": 0.72, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpUpL", "objects": ["UpperLashL"], "rows": 2, "cols": 2 },
+            { "op": "add-keys", "target": "WarpUpL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpUpL", "dy": 22.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpLoL", "objects": ["LowerLashL"], "rows": 2, "cols": 2 },
+            { "op": "add-keys", "target": "WarpLoL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpLoL", "dy": -8.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "add-keys", "target": "LowerLashL", "param": "ParamEyeLOpen", "keys": [0.0, 0.2, 1.0] },
+            { "op": "set-opacity", "target": "LowerLashL", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } }
           ]
         }"#,
     )
@@ -652,6 +701,237 @@ fn check_catches_misaligned_eye_and_passes_aligned_rig() {
     .unwrap();
     assert!(ok.starts_with("PASS\t"), "expected PASS, got: {ok}");
     assert!(sheet.is_file(), "expected auto-cropped alignment sheet to exist");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_discovers_underscore_eye_names_and_catches_joint_detach() {
+    let dir = temp_dir("check_joints");
+    let mut model = Model {
+        canvas: Canvas {
+            width: 100.0,
+            height: 100.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            pixels_per_unit: 1.0,
+        },
+        ..Model::default()
+    };
+    model.parameters.push(Parameter {
+        id: "ParamAngleX".into(),
+        min: -30.0,
+        max: 30.0,
+        default: 0.0,
+        repeat: false,
+        decimals: 1,
+        blend_shape: false,
+    });
+    model.parameters.push(Parameter {
+        id: "ParamEyeLOpen".into(),
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+        repeat: false,
+        decimals: 2,
+        blend_shape: false,
+    });
+    model.parts.push(Part {
+        id: "PartAll".into(),
+        parent_part: None,
+        visible: true,
+        enabled: true,
+        binding: Binding::default(),
+        draw_orders: vec![100.0],
+        offscreen: None,
+        blend_shapes: Vec::new(),
+    });
+    // Neck (y=40..60) overlapping face_base (y=15..45)
+    model.art_meshes.push(quad_mesh(
+        "neck",
+        Some(0),
+        [40.0, 40.0, 60.0, 60.0],
+        [0.05, 0.05, 0.45, 0.45],
+        100.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "face_base",
+        Some(0),
+        [30.0, 15.0, 70.0, 45.0],
+        [0.55, 0.05, 0.95, 0.45],
+        110.0,
+    ));
+    // Underscore-style eye naming (like NanoBanana PSD exports)
+    model.art_meshes.push(quad_mesh(
+        "eye_L_sclera",
+        Some(0),
+        [55.0, 22.0, 68.0, 34.0],
+        [0.05, 0.05, 0.45, 0.45],
+        120.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "eye_L_highlight",
+        Some(0),
+        [58.0, 24.0, 62.0, 28.0],
+        [0.55, 0.55, 0.95, 0.95],
+        130.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "eye_L_eyelash_upper",
+        Some(0),
+        [54.0, 20.0, 69.0, 24.0],
+        [0.05, 0.55, 0.45, 0.95],
+        140.0,
+    ));
+
+    let payload = AomPayload {
+        meta: Meta { name: "joint_check".into(), tool: "test".into(), ..Meta::default() },
+        model,
+        textures: vec![serde_bytes::ByteBuf::from(sample_atlas_png())],
+        ..AomPayload::default()
+    };
+    let path = dir.join("joint.aom");
+    std::fs::write(&path, ayatsuri_format::write(&payload).unwrap()).unwrap();
+    let p = path.to_str().unwrap();
+
+    // Move face_base wildly away from neck at ParamAngleX=30 so they detach
+    let ops = dir.join("detach.json");
+    std::fs::write(
+        &ops,
+        r#"{
+          "ops": [
+            { "op": "create-deformer", "kind": "rotation", "id": "RotFaceOnly", "objects": ["face_base"] },
+            { "op": "add-keys", "target": "RotFaceOnly", "param": "ParamAngleX", "keys": [-30, 0, 30] },
+            { "op": "translate", "target": "RotFaceOnly", "dx": 45.0, "dy": -20.0, "params": { "ParamAngleX": 30 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    run(&s(&["patch", p, ops.to_str().unwrap()])).unwrap();
+
+    let err = run(&s(&["check", p, "--cpu"])).unwrap_err();
+    assert!(err.contains("groups=EyeL"), "underscore eye_L naming should be discovered: {err}");
+    assert!(err.contains("missing-clip\teye_L_highlight"), "eye_L_highlight clip check: {err}");
+    assert!(err.contains("joint-detach\tneck-face"), "expected neck-face detach in: {err}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn check_catches_baked_under_eye_residue_in_non_lash_layer() {
+    let dir = temp_dir("check_residue");
+    // 16x16 atlas: white skin (0..8, 0..8), dark purple residue band (8..16, 0..8)
+    let mut img = image::RgbaImage::new(16, 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            let px = if x < 8 { [252, 236, 226, 255] } else { [110, 75, 105, 160] };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    let tex = buf.into_inner();
+
+    let mut model = Model {
+        canvas: Canvas {
+            width: 100.0,
+            height: 100.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            pixels_per_unit: 1.0,
+        },
+        ..Model::default()
+    };
+    model.parameters.push(Parameter {
+        id: "ParamEyeLOpen".into(),
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+        repeat: false,
+        decimals: 2,
+        blend_shape: false,
+    });
+    model.parts.push(Part {
+        id: "PartFace".into(),
+        parent_part: None,
+        visible: true,
+        enabled: true,
+        binding: Binding::default(),
+        draw_orders: vec![100.0],
+        offscreen: None,
+        blend_shapes: Vec::new(),
+    });
+    // Clean skin face_base + contaminated cheek_blush strip right at lower lash Y=58..62
+    model.art_meshes.push(quad_mesh(
+        "face_base",
+        Some(0),
+        [5.0, 5.0, 95.0, 95.0],
+        [0.05, 0.05, 0.45, 0.45],
+        50.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "cheek_blush_L",
+        Some(0),
+        [22.0, 58.0, 78.0, 62.0],
+        [0.55, 0.05, 0.95, 0.45],
+        60.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "eye_L_sclera",
+        Some(0),
+        [25.0, 34.0, 75.0, 58.0],
+        [0.05, 0.05, 0.45, 0.45],
+        100.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "eye_L_eyelash_upper",
+        Some(0),
+        [22.0, 28.0, 78.0, 36.0],
+        [0.55, 0.05, 0.95, 0.45],
+        120.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "eye_L_eyelash_lower",
+        Some(0),
+        [25.0, 57.0, 75.0, 61.0],
+        [0.55, 0.05, 0.95, 0.45],
+        115.0,
+    ));
+
+    let payload = AomPayload {
+        meta: Meta { name: "residue_check".into(), tool: "test".into(), ..Meta::default() },
+        model,
+        textures: vec![serde_bytes::ByteBuf::from(tex)],
+        ..AomPayload::default()
+    };
+    let path = dir.join("residue.aom");
+    std::fs::write(&path, ayatsuri_format::write(&payload).unwrap()).unwrap();
+    let p = path.to_str().unwrap();
+
+    // Properly close sclera, upper lash, and lower lash (fade lower lash to 0) — yet baked cheek_blush residue remains!
+    let ops = dir.join("close.json");
+    std::fs::write(
+        &ops,
+        r#"{
+          "ops": [
+            { "op": "subdivide", "target": "eye_L_sclera", "times": 2 },
+            { "op": "subdivide", "target": "eye_L_eyelash_upper", "times": 2 },
+            { "op": "subdivide", "target": "eye_L_eyelash_lower", "times": 2 },
+            { "op": "add-keys", "target": "eye_L_sclera", "param": "ParamEyeLOpen", "keys": [0.0, 0.1, 1.0] },
+            { "op": "set-opacity", "target": "eye_L_sclera", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "add-keys", "target": "eye_L_eyelash_lower", "param": "ParamEyeLOpen", "keys": [0.0, 0.2, 1.0] },
+            { "op": "set-opacity", "target": "eye_L_eyelash_lower", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } },
+            { "op": "create-deformer", "kind": "warp", "id": "WarpUpL", "objects": ["eye_L_eyelash_upper"], "rows": 2, "cols": 2 },
+            { "op": "add-keys", "target": "WarpUpL", "param": "ParamEyeLOpen", "keys": [0.0, 1.0] },
+            { "op": "deform-warp", "target": "WarpUpL", "dy": 18.0, "params": { "ParamEyeLOpen": 0.0 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    run(&s(&["patch", p, ops.to_str().unwrap()])).unwrap();
+
+    let err = run(&s(&["check", p, "--cpu"])).unwrap_err();
+    assert!(err.contains("eye-closed-residue"), "expected eye-closed-residue in: {err}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

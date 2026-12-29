@@ -57,6 +57,7 @@ Usage: kukuri video <model> [options]
   --part ID | --mesh ID Isolate a part or mesh (combine with --crop)
   --crop                Crop tightly to visible/filtered bounds
   --bg COLOR            Background (default: white for .mp4, transparent otherwise)
+  --bg-image PATH       Composite over a background PNG/JPEG image (cover-fitted)
   --audio FILE          Mux audio track into .mp4/.webm/.mov
   --ffmpeg PATH         Path to ffmpeg binary (default: ffmpeg on PATH)
   --aa 1..4 | --cpu     CPU supersampling factor / force CPU rasterizer
@@ -72,6 +73,7 @@ Usage: kukuri shot <model> [options]
   --mesh ID             Isolate a single mesh
   --crop                Crop tightly to visible/filtered bounds
   --bg COLOR            Background: transparent (default), white, black, #RRGGBB
+  --bg-image PATH       Composite over a background PNG/JPEG image (cover-fitted)
   --poses SPEC          Semicolon-separated poses for contact sheet (e.g. 'default;ParamAngleX=-30;ParamAngleX=30')
   --grid COLS           Columns for --poses contact sheet
   --aa 1..4             CPU supersampling factor (default: 2)
@@ -126,7 +128,8 @@ Usage: kukuri export <model> <out> [options]
 const HELP_CHECK: &str = "\
 Usage: kukuri check <model> [options]
   Automated rig & contour quality gate (eye/mouth alignment, closed leaks,
-  mesh subdivision, clipping masks, deformer health, hair physics).
+  closed double-line / lower-lash drift, joint detachment, mesh subdivision,
+  clipping masks, deformer health, hair physics).
   --strict              Fail (exit 1) on warnings as well as errors
   --sheet PATH          Save 1-shot auto-cropped face alignment PNG sheet
   -w, --width PX        Sheet width in pixels (default: 960)
@@ -280,6 +283,9 @@ fn cmd_shot(args: &[String]) -> Result<String, String> {
             "--mesh" => opts.mesh = Some(next_val(args, &mut i, "--mesh")?.to_string()),
             "--crop" => opts.crop = true,
             "--bg" => opts.bg = Bg::parse(next_val(args, &mut i, "--bg")?)?,
+            "--bg-image" => {
+                opts.bg_image = Some(PathBuf::from(next_val(args, &mut i, "--bg-image")?));
+            }
             "--aa" => {
                 let v = next_val(args, &mut i, "--aa")?;
                 opts.aa = v.parse().map_err(|_| format!("invalid --aa '{v}'"))?;
@@ -418,6 +424,9 @@ fn cmd_video(args: &[String]) -> Result<String, String> {
             "--mesh" => opts.mesh = Some(next_val(args, &mut i, "--mesh")?.to_string()),
             "--crop" => opts.crop = true,
             "--bg" => opts.bg = Some(Bg::parse(next_val(args, &mut i, "--bg")?)?),
+            "--bg-image" => {
+                opts.bg_image = Some(PathBuf::from(next_val(args, &mut i, "--bg-image")?));
+            }
             "--audio" => opts.audio = Some(PathBuf::from(next_val(args, &mut i, "--audio")?)),
             "--ffmpeg" => opts.ffmpeg = Some(PathBuf::from(next_val(args, &mut i, "--ffmpeg")?)),
             "--aa" => {

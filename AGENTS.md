@@ -12,10 +12,13 @@ kukuri check model_rigged.aom --strict --sheet face_verify.png
 
 `kukuri check` mechanically verifies in <1s without spending image tokens:
 - `eye-closed-leak` / `mouth-closed-leak`: sclera or mouth cavity leaking while closed (`open = 0.0`)
+- `eye-closed-double-line` / `mouth-closed-double-line` / `eye-closed-residue`: lower lash/lip left behind visibly (`alpha >= 25`) below the upper line while closed, or dark under-eye lash/shadow residue baked into `cheek_blush`/`face_base` remaining visible below a closed eye
+- `eye-lower-lash-wrong-dir` / `eye-upper-lash-wrong-dir` / `eye-lash-not-closing`: inverted-sign lower lash drifting downward instead of upward toward the closing curve, or static eyelids when closing
 - `eye-upper-leak` / `eye-lower-leak` / `eye-line-gap` & `mouth-*`: sclera/cavity protruding past or detaching from `UpperLash`/`LowerLash`/`MouthUpperLip`/`MouthLowerLip` across intermediate blink/speech steps (`0.25`, `0.5`, `0.75`, `1.0`)
+- `joint-detach`: coupled anatomical meshes (`neck-face`, `neck-torso`, `torso-obi`, `obi-skirt`, `side-hair-R/L`) separating into a visible gap at extreme head/body/hair poses
 - `low-subdiv`: unsubdivided quad meshes (`< 9` vertices) inside curved Warp deformers
-- `missing-clip`: unclipped `Iris*` / `EyeHighlight*` / `MouthTongue` meshes
-- `nan-deformer` / `no-physics`: broken coordinates or hair sway parameters without `.physics3.json`
+- `missing-clip`: unclipped `Iris*` / `Eye*Highlight*` / `MouthTongue` meshes
+- `nan-deformer` / `no-physics`: broken coordinates or hair/wisteria/sleeve sway parameters without `.physics3.json`
 
 Only inspect the single auto-cropped `--sheet` PNG once `kukuri check --strict` returns `PASS`.
 
@@ -25,8 +28,9 @@ Never rig sclera/mouth cavity and eyelashes/lips with independent ad-hoc squash 
 1. Export one shared mathematical curve definition (`landmarks.json`) for `y_up(x)` and `y_lo(x)` used by both PSD separation and rigging.
 2. Tuck `EyeWhite` / `MouthCavity` 1.5–3px behind `UpperLash`/`LowerLash`/`MouthUpperLip`/`MouthLowerLip`, and attach feathered skin-colored eyelid/lip aprons to the lash/lip layers.
 3. Subdivide eye/mouth contour meshes (`subdivide --times 3` or `4`) and drive `WarpEyeWhite`, `WarpUpperLash`, `WarpLowerLash` (cols >= 10) and `WarpMouth*` (cols >= 8) with **exact `bounds` and absolute warp grid coordinates (`x`, `y`)** from the exact same `target_curves(x, open, smile/form)` function.
-4. Build eye/mouth leaf warps **bottom-up in root space** first (before wrapping in `WarpFaceFeatures` → `RotHead` → `RotBody`), and fade `EyeWhite` / `MouthCavity` opacity to `0.0` at `open = 0.0`.
-5. Inpaint clean solid colors behind moving layers (`FaceBase` under eyes/brows/mouth/bangs, `BackHair` behind shoulders, `Twintail` behind ribbons, `BodyTorso` behind hands) using **bright interior pixels only** (exclude dark lineart borders from inpaint seeds).
+4. Build eye/mouth leaf warps **bottom-up in root space** first (before wrapping in `WarpFaceFeatures` → `RotHead` → `RotBody`), fade `EyeWhite` / `MouthCavity` opacity to `0.0` at `open = 0.0`, and converge `LowerLash` / `MouthLowerLip` **upward** onto the exact closing curve while fading its opacity to `0.0` at `open = 0.0` (prevents double-line / left-behind lower lash).
+5. Put continuous multi-piece regions (e.g. `hair_side_inner` + `hair_side_long`, `torso` + `obi` + `skirt_front`) under **one shared C1-continuous warp/parent deformer** so joints never tear apart under extreme poses.
+6. Inpaint clean solid colors behind moving layers (`FaceBase` under eyes/brows/mouth/bangs, `BackHair` behind shoulders, `Twintail` behind ribbons, `BodyTorso` behind hands) using **bright interior pixels only** (exclude dark lineart borders from inpaint seeds).
 
 ## 3. Token-Efficient Verification Order
 

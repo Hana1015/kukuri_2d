@@ -3,8 +3,12 @@
 //! Catches common low-quality Live2D rigging defects mathematically and via
 //! isolated offscreen alpha contours in <1s with minimal token output:
 //! - Eye/mouth closed-state sclera/cavity leaks (`eye-closed-leak`, `mouth-closed-leak`)
+//! - Closed-eye / closed-mouth double-line, left-behind lower lash, & baked skin/blush residue
+//!   (`eye-closed-double-line`, `mouth-closed-double-line`, `eye-closed-residue`,
+//!   `eye-lower-lash-wrong-dir`, `eye-lash-not-closing`)
 //! - Mid-blink / mid-speech eyelid & lip misalignment (`eye-upper-leak`, `eye-lower-leak`,
 //!   `eye-line-gap`, `mouth-upper-leak`, `mouth-lower-leak`, `mouth-line-gap`)
+//! - Anatomical seam / joint detachment at extreme head/body/hair poses (`joint-detach`)
 //! - Unsubdivided quad meshes inside curved Warp deformers (`low-subdiv`)
 //! - Unclipped iris/pupil/highlight/tongue meshes (`missing-clip`)
 //! - Non-finite deformer coordinates (`nan-deformer`) and missing hair physics (`no-physics`)
@@ -109,6 +113,9 @@ pub fn run_check(doc: &Doc, opts: &CheckOpts) -> Result<CheckReport, String> {
     for g in &groups {
         check_contour_group(doc, &mut puppet, &mut gpu, &textures, g, &mut findings)?;
     }
+
+    // 3b. Anatomical joint continuity across extreme head/body/hair poses
+    check_joint_continuity(doc, &mut puppet, &mut findings)?;
 
     // 4. Optional single compact auto-cropped face alignment sheet
     let sheet_out = if let Some(sheet_path) = &opts.sheet {
@@ -250,6 +257,7 @@ fn check_clipping_masks(doc: &Doc, out: &mut Vec<Finding>) {
             || low.contains("pupil")
             || low.contains("eyehighlight")
             || low.contains("eye_highlight")
+            || (low.contains("eye") && low.contains("highlight"))
             || low.contains("tongue");
         if needs_clip && mesh.masks.is_empty() {
             out.push(Finding {
@@ -305,7 +313,11 @@ fn check_physics(doc: &Doc, out: &mut Vec<Finding>) {
     let m = &doc.payload.model;
     let has_hair_param = m.parameters.iter().any(|p| {
         let id = p.id.to_ascii_lowercase();
-        id.starts_with("paramhair") || id.starts_with("paramribbon")
+        id.starts_with("paramhair")
+            || id.starts_with("paramribbon")
+            || id.starts_with("paramwisteria")
+            || id.starts_with("paramsleeve")
+            || id.starts_with("paramskirt")
     });
     if has_hair_param && m.physics.is_none() {
         out.push(Finding {
@@ -324,22 +336,49 @@ fn check_physics(doc: &Doc, out: &mut Vec<Finding>) {
 
 fn is_eye_or_mouth_contour(low: &str) -> bool {
     low.contains("eyewhite")
+        || low.contains("eye_white")
         || low.contains("sclera")
         || low.contains("upperlash")
         || low.contains("lowerlash")
+        || low.contains("eyelash_upper")
+        || low.contains("eyelash_lower")
         || low.contains("eyelid")
         || low.contains("mouthcavity")
+        || low.contains("mouth_cavity")
         || low.contains("mouthinside")
+        || low.contains("mouth_inside")
         || low.contains("mouthupperlip")
+        || low.contains("mouth_upper_lip")
         || low.contains("mouthlowerlip")
+        || low.contains("mouth_lower_lip")
         || low.contains("upperlip")
         || low.contains("lowerlip")
 }
 
 fn mesh_side(low: &str) -> Option<char> {
-    if low.ends_with('l') || low.ends_with("_l") || low.contains("left") {
+    if low.contains("left")
+        || low.contains("_l_")
+        || low.contains("eye_l")
+        || low.contains("eyel_")
+        || low.ends_with("_l")
+        || low.ends_with("eyel")
+        || low.ends_with("lashl")
+        || low.ends_with("whitel")
+    {
         Some('L')
-    } else if low.ends_with('r') || low.ends_with("_r") || low.contains("right") {
+    } else if low.contains("right")
+        || low.contains("_r_")
+        || low.contains("eye_r")
+        || low.contains("eyer_")
+        || low.ends_with("_r")
+        || low.ends_with("eyer")
+        || low.ends_with("lashr")
+        || low.ends_with("whiter")
+    {
+        Some('R')
+    } else if low.ends_with('l') && !low.ends_with("pupil") {
+        Some('L')
+    } else if low.ends_with('r') && !low.ends_with("upper") && !low.ends_with("lower") {
         Some('R')
     } else {
         None
@@ -383,6 +422,7 @@ fn discover_groups(doc: &Doc) -> Vec<ContourGroup> {
                     || n.contains("upper_lash")
                     || n.contains("eyelidupper")
                     || n.contains("eyelashupper")
+                    || n.contains("eyelash_upper")
                     || n.contains("eyelid_up")
                     || (n.contains("eyelash") && !n.contains("lower")))
                     && mesh_side(n) == Some(side)
@@ -392,6 +432,7 @@ fn discover_groups(doc: &Doc) -> Vec<ContourGroup> {
                     || n.contains("lower_lash")
                     || n.contains("eyelidlower")
                     || n.contains("eyelashlower")
+                    || n.contains("eyelash_lower")
                     || n.contains("eyelid_lo"))
                     && mesh_side(n) == Some(side)
             });
@@ -509,10 +550,32 @@ fn render_single_alpha(
 #[derive(Default)]
 struct PoseMetrics {
     closed_leak_px2: f32,
+    closed_double_line_px: f32,
     upper_leak_px: f32,
     lower_leak_px: f32,
     upper_gap_px: f32,
     lower_gap_px: f32,
+    upper_cy_px: Option<f32>,
+    lower_cy_px: Option<f32>,
+    cavity_height_px: f32,
+}
+
+fn alpha_centroid_y(w: u32, h: u32, px_scale: f32, alpha: &[u8], thresh: u8) -> Option<f32> {
+    let wi = w as usize;
+    let hi = h as usize;
+    let mut sum_y = 0.0f64;
+    let mut sum_w = 0.0f64;
+    for y in 0..hi {
+        for x in 0..wi {
+            let a = alpha.get(y * wi + x).copied().unwrap_or(0);
+            if a >= thresh {
+                let wf = f64::from(a);
+                sum_y += (y as f64) * wf;
+                sum_w += wf;
+            }
+        }
+    }
+    if sum_w <= 0.0 { None } else { Some((sum_y / sum_w) as f32 * px_scale) }
 }
 
 fn measure_alpha_alignment(
@@ -531,6 +594,25 @@ fn measure_alpha_alignment(
         return m;
     }
 
+    // Track upper/lower vertical centroids even for delicate lashes (threshold 25 ~= 10% alpha)
+    m.upper_cy_px = up.and_then(|a| alpha_centroid_y(w, h, px_scale, a, 25));
+    m.lower_cy_px = lo.and_then(|a| alpha_centroid_y(w, h, px_scale, a, 25));
+
+    // Track cavity vertical span
+    let mut c_min_y = hi;
+    let mut c_max_y = 0usize;
+    for y in 0..hi {
+        for x in 0..wi {
+            if cav.get(y * wi + x).copied().unwrap_or(0) >= 90 {
+                c_min_y = c_min_y.min(y);
+                c_max_y = c_max_y.max(y);
+            }
+        }
+    }
+    if c_min_y < c_max_y {
+        m.cavity_height_px = ((c_max_y - c_min_y) as f32) * px_scale;
+    }
+
     if is_closed {
         let mut leak_count = 0usize;
         for idx in 0..(wi * hi) {
@@ -545,6 +627,34 @@ fn measure_alpha_alignment(
             }
         }
         m.closed_leak_px2 = (leak_count as f32) * px_scale * px_scale;
+
+        // Double-line / left-behind lower lash check: when closed, if lower lash/lip
+        // remains visibly rendered (alpha >= 25, catching even ~12% ghost opacity) and
+        // separated below upper lash/lip, record the separation distance.
+        if let (Some(up_a), Some(lo_a)) = (up, lo)
+            && let (Some(ucy), Some(lcy)) = (m.upper_cy_px, m.lower_cy_px)
+        {
+            let centroid_sep = (lcy - ucy).max(0.0);
+            let mut max_uncovered_below = 0.0f32;
+            for x in 0..wi {
+                let mut up_bot: Option<usize> = None;
+                for y in 0..hi {
+                    if up_a.get(y * wi + x).copied().unwrap_or(0) >= 40 {
+                        up_bot = Some(y);
+                    }
+                }
+                let Some(ub) = up_bot else { continue };
+                for y in (ub + 1)..hi {
+                    let la = lo_a.get(y * wi + x).copied().unwrap_or(0);
+                    let ua = up_a.get(y * wi + x).copied().unwrap_or(0);
+                    if la >= 25 && ua < 25 {
+                        let d = ((y - ub) as f32) * px_scale;
+                        max_uncovered_below = max_uncovered_below.max(d);
+                    }
+                }
+            }
+            m.closed_double_line_px = centroid_sep.max(max_uncovered_below);
+        }
         return m;
     }
 
@@ -688,23 +798,30 @@ fn check_contour_group(
         label: String,
         params: Vec<(String, f32)>,
         is_closed: bool,
+        open_val: f32,
+        is_primary_sweep: bool,
     }
     let mut poses: Vec<CheckPose> = Vec::new();
     match group.kind {
         GroupKind::Eye => {
-            for &ov in &[0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            // Order open -> closed so baseline (open=1.0) is measured first
+            for &ov in &[1.0f32, 0.75, 0.5, 0.25, 0.0] {
                 poses.push(CheckPose {
                     label: format!("{open_p}={ov}"),
                     params: vec![(open_p.clone(), ov)],
                     is_closed: ov <= 0.001,
+                    open_val: ov,
+                    is_primary_sweep: true,
                 });
             }
             if let Some(sp) = &group.secondary_param {
-                for &ov in &[0.0f32, 1.0] {
+                for &ov in &[1.0f32, 0.0] {
                     poses.push(CheckPose {
                         label: format!("{open_p}={ov},{sp}=1"),
                         params: vec![(open_p.clone(), ov), (sp.clone(), 1.0)],
                         is_closed: ov <= 0.001,
+                        open_val: ov,
+                        is_primary_sweep: false,
                     });
                 }
             }
@@ -715,7 +832,7 @@ fn check_contour_group(
             } else {
                 vec![None]
             };
-            for &ov in &[0.0f32, 0.4, 0.85, 1.0] {
+            for &ov in &[1.0f32, 0.85, 0.4, 0.0] {
                 for &fv in &forms {
                     let mut kv = vec![(open_p.clone(), ov)];
                     let lbl = if let (Some(fp), Some(v)) = (&group.secondary_param, fv) {
@@ -724,20 +841,35 @@ fn check_contour_group(
                     } else {
                         format!("{open_p}={ov}")
                     };
-                    poses.push(CheckPose { label: lbl, params: kv, is_closed: ov <= 0.001 });
+                    poses.push(CheckPose {
+                        label: lbl,
+                        params: kv,
+                        is_closed: ov <= 0.001,
+                        open_val: ov,
+                        is_primary_sweep: fv.is_none_or(|v| v.abs() < 0.01),
+                    });
                 }
             }
         }
     }
 
     let mut worst_closed = (0.0f32, String::new());
+    let mut worst_double_line = (0.0f32, String::new());
     let mut worst_up_leak = (0.0f32, String::new());
     let mut worst_lo_leak = (0.0f32, String::new());
     let mut worst_up_gap = (0.0f32, String::new());
     let mut worst_lo_gap = (0.0f32, String::new());
+    let mut worst_lo_wrong_dir = (0.0f32, String::new());
+    let mut worst_up_wrong_dir = (0.0f32, String::new());
+
+    let mut open_upper_cy: Option<f32> = None;
+    let mut open_lower_cy: Option<f32> = None;
+    let mut open_cav_h: f32 = 0.0;
+    let mut closed_upper_cy: Option<f32> = None;
 
     for pose in poses {
-        let (pose_lbl, kv, is_closed) = (pose.label, pose.params, pose.is_closed);
+        let (pose_lbl, kv, is_closed, open_val, is_primary) =
+            (pose.label, pose.params, pose.is_closed, pose.open_val, pose.is_primary_sweep);
         doc.reset_params(puppet);
         doc.apply_params(puppet, &kv)?;
         puppet.update();
@@ -762,8 +894,35 @@ fn check_contour_group(
             lo_a.as_deref(),
             is_closed,
         );
+        if is_primary && open_val >= 0.99 {
+            open_upper_cy = met.upper_cy_px;
+            open_lower_cy = met.lower_cy_px;
+            open_cav_h = met.cavity_height_px;
+        }
+        if is_primary && is_closed {
+            closed_upper_cy = met.upper_cy_px;
+        }
+        if group.kind == GroupKind::Eye && is_primary && open_val < 0.99 {
+            // While closing an eye, lower lash must NEVER drift downward (+Y) away from upper lash
+            if let (Some(base_lo), Some(cur_lo)) = (open_lower_cy, met.lower_cy_px) {
+                let downward_drift = cur_lo - base_lo;
+                if downward_drift > worst_lo_wrong_dir.0 {
+                    worst_lo_wrong_dir = (downward_drift, pose_lbl.clone());
+                }
+            }
+            // While closing an eye, upper lash must NEVER move upward (-Y) away from closing line
+            if let (Some(base_up), Some(cur_up)) = (open_upper_cy, met.upper_cy_px) {
+                let upward_drift = base_up - cur_up;
+                if upward_drift > worst_up_wrong_dir.0 {
+                    worst_up_wrong_dir = (upward_drift, pose_lbl.clone());
+                }
+            }
+        }
         if met.closed_leak_px2 > worst_closed.0 {
             worst_closed = (met.closed_leak_px2, pose_lbl.clone());
+        }
+        if met.closed_double_line_px > worst_double_line.0 {
+            worst_double_line = (met.closed_double_line_px, pose_lbl.clone());
         }
         if met.upper_leak_px > worst_up_leak.0 {
             worst_up_leak = (met.upper_leak_px, pose_lbl.clone());
@@ -776,6 +935,28 @@ fn check_contour_group(
         }
         if met.lower_gap_px > worst_lo_gap.0 {
             worst_lo_gap = (met.lower_gap_px, pose_lbl);
+        }
+    }
+
+    // Track closed full-composite under-eye residue (catches lower-lash shadow baked into cheek_blush/face_base!)
+    if group.kind == GroupKind::Eye
+        && let (Some(u_idx), Some(lo_open_y)) = (group.upper_mesh, open_lower_cy)
+    {
+        doc.reset_params(puppet);
+        doc.apply_params(puppet, &[(open_p.clone(), 0.0)])?;
+        puppet.update();
+        if let Some(residue_drop) = measure_closed_under_eye_residue(
+            doc, gpu, textures, puppet, rect, sample_w, px_scale, u_idx, lo_open_y,
+        )? && residue_drop >= 14.0
+        {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "eye-closed-residue",
+                target: group.label.clone(),
+                message: format!(
+                    "dark lower-lash/eye residue (luma drop -{residue_drop:.1}) remains visible below closed eye at {open_p}=0 (check cheek_blush / face_base for baked under-eye pixels)"
+                ),
+            });
         }
     }
 
@@ -797,6 +978,61 @@ fn check_contour_group(
                 worst_closed.0, worst_closed.1
             ),
         });
+    }
+    if worst_double_line.0 > 4.5 {
+        out.push(Finding {
+            severity: Severity::Error,
+            code: if group.kind == GroupKind::Eye {
+                "eye-closed-double-line"
+            } else {
+                "mouth-closed-double-line"
+            },
+            target: group.label.clone(),
+            message: format!(
+                "{prefix} lower lash/lip left behind {:.1}px below upper line while closed at {} (converge to closing curve and fade opacity to 0)",
+                worst_double_line.0, worst_double_line.1
+            ),
+        });
+    }
+    if group.kind == GroupKind::Eye && worst_lo_wrong_dir.0 > 2.0 {
+        out.push(Finding {
+            severity: Severity::Error,
+            code: "eye-lower-lash-wrong-dir",
+            target: group.label.clone(),
+            message: format!(
+                "lower lash drifted downward +{:.1}px while closing at {} (sign inverted; must move upward toward closing line)",
+                worst_lo_wrong_dir.0, worst_lo_wrong_dir.1
+            ),
+        });
+    }
+    if group.kind == GroupKind::Eye && worst_up_wrong_dir.0 > 2.0 {
+        out.push(Finding {
+            severity: Severity::Error,
+            code: "eye-upper-lash-wrong-dir",
+            target: group.label.clone(),
+            message: format!(
+                "upper lash drifted upward -{:.1}px while closing at {} (must move downward toward closing line)",
+                worst_up_wrong_dir.0, worst_up_wrong_dir.1
+            ),
+        });
+    }
+    if group.kind == GroupKind::Eye
+        && open_cav_h >= 8.0
+        && let (Some(u_open), Some(u_closed)) = (open_upper_cy, closed_upper_cy)
+    {
+        let drop_px = u_closed - u_open;
+        let min_drop = (open_cav_h * 0.18).max(2.5);
+        if drop_px < min_drop {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "eye-lash-not-closing",
+                target: group.label.clone(),
+                message: format!(
+                    "upper lash only dropped {:.1}px when closing (expected >= {:.1}px for {:.1}px open eye)",
+                    drop_px, min_drop, open_cav_h
+                ),
+            });
+        }
     }
     if worst_up_leak.0 > 3.0 {
         out.push(Finding {
@@ -834,6 +1070,225 @@ fn check_contour_group(
         });
     }
 
+    Ok(())
+}
+
+/// Detect dark lower-lash / eye-shadow residue baked into non-eye layers (such as
+/// `cheek_blush` or `face_base`) that stays visible below the closed eyelid at `open = 0`.
+/// Renders the composite WITHOUT the eye's `upper_mesh` and compares the luminance along
+/// the former open `lower_lash` band against clean skin right above/below it.
+#[allow(clippy::too_many_arguments)]
+fn measure_closed_under_eye_residue(
+    doc: &Doc,
+    gpu: &mut Option<GpuOffscreen>,
+    textures: &[TexData],
+    puppet: &Puppet,
+    rect: ViewRect,
+    sample_w: u32,
+    px_scale: f32,
+    upper_mesh: usize,
+    open_lower_cy_px: f32,
+) -> Result<Option<f32>, String> {
+    let mut keep = HashSet::with_capacity(doc.payload.model.art_meshes.len());
+    for mi in 0..doc.payload.model.art_meshes.len() {
+        if mi != upper_mesh {
+            keep.insert(mi);
+        }
+    }
+    let (w, h, mut rgba) = draw_frame(gpu, puppet, textures, sample_w, rect, Some(&keep), 1)?;
+    apply_bg(&mut rgba, Bg::Color([255, 255, 255, 255]));
+    let wi = w as usize;
+    let hi = h as usize;
+    if wi < 12 || hi < 12 {
+        return Ok(None);
+    }
+
+    // Center horizontal band (30%..70% of crop width) avoids outer jawline/hair borders
+    let x0 = (wi * 3) / 10;
+    let x1 = (wi * 7) / 10;
+    let cy_row = (open_lower_cy_px / px_scale).round() as isize;
+    let band_half = ((2.5 / px_scale).ceil() as isize).max(1);
+    let ref_off = ((6.0 / px_scale).ceil() as isize).max(3);
+
+    let row_luma = |y: isize| -> Option<f32> {
+        if y < 0 || y >= hi as isize {
+            return None;
+        }
+        let yu = y as usize;
+        let mut vals = Vec::with_capacity(x1.saturating_sub(x0));
+        for x in x0..x1 {
+            let off = (yu * wi + x) * 4;
+            let Some(px) = rgba.get(off..off + 4) else { continue };
+            let r = f32::from(px.first().copied().unwrap_or(255));
+            let g = f32::from(px.get(1).copied().unwrap_or(255));
+            let b = f32::from(px.get(2).copied().unwrap_or(255));
+            vals.push(0.299 * r + 0.587 * g + 0.114 * b);
+        }
+        if vals.is_empty() {
+            return None;
+        }
+        // Use 20th-percentile luminance across the horizontal eye span to detect localized dark strokes
+        vals.sort_by(f32::total_cmp);
+        vals.get(vals.len() / 5).copied()
+    };
+
+    let mut min_band = f32::MAX;
+    for y in (cy_row - band_half)..=(cy_row + band_half) {
+        if let Some(l) = row_luma(y) {
+            min_band = min_band.min(l);
+        }
+    }
+    let Some(above) = row_luma(cy_row - ref_off) else { return Ok(None) };
+    let Some(below) = row_luma(cy_row + ref_off) else { return Ok(None) };
+    if !min_band.is_finite() {
+        return Ok(None);
+    }
+    let skin_ref = above.min(below);
+    let drop = (skin_ref - min_band).max(0.0);
+    Ok(Some(drop))
+}
+
+// ---------------------------------------------------------------------------
+// Anatomical Joint Continuity Check (`joint-detach`)
+// ---------------------------------------------------------------------------
+
+fn mesh_canvas_aabb(puppet: &Puppet, mesh_idx: usize) -> Option<[f32; 4]> {
+    let c = puppet.model().canvas;
+    let d = puppet.drawables().find(|d| d.mesh == mesh_idx)?;
+    if d.opacity <= 0.01 {
+        return None;
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in d.positions.as_chunks::<2>().0 {
+        let px = c.origin_x + p[0] * c.pixels_per_unit;
+        let py = c.origin_y + p[1] * c.pixels_per_unit;
+        x0 = x0.min(px);
+        y0 = y0.min(py);
+        x1 = x1.max(px);
+        y1 = y1.max(py);
+    }
+    if x0 >= x1 || y0 >= y1 { None } else { Some([x0, y0, x1, y1]) }
+}
+
+fn aabb_gap_px(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let dx = (a[0] - b[2]).max(b[0] - a[2]).max(0.0);
+    let dy = (a[1] - b[3]).max(b[1] - a[3]).max(0.0);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn check_joint_continuity(
+    doc: &Doc,
+    puppet: &mut Puppet,
+    out: &mut Vec<Finding>,
+) -> Result<(), String> {
+    let find_first = |pred: &dyn Fn(&str) -> bool| find_mesh_by_pred(doc, pred);
+
+    let face = find_first(&|n| n.contains("face_base") || n == "facebase" || n == "meshface");
+    let neck = find_first(&|n| n == "neck" || n.ends_with("_neck") || n == "meshneck");
+    let torso = find_first(&|n| {
+        n.contains("torso") || n == "bodytorso" || n == "body_torso" || n == "meshbody"
+    });
+    let obi = find_first(&|n| n.contains("obi") || n.contains("waist"));
+    let skirt = find_first(&|n| n.contains("skirt_front") || n == "skirtfront");
+    let side_in_r = find_first(&|n| n.contains("side_inner") && mesh_side(n) == Some('R'));
+    let side_lo_r = find_first(&|n| n.contains("side_long") && mesh_side(n) == Some('R'));
+    let side_in_l = find_first(&|n| n.contains("side_inner") && mesh_side(n) == Some('L'));
+    let side_lo_l = find_first(&|n| n.contains("side_long") && mesh_side(n) == Some('L'));
+
+    let mut pairs: Vec<(&'static str, usize, usize)> = Vec::new();
+    if let (Some(a), Some(b)) = (neck, face) {
+        pairs.push(("neck-face", a, b));
+    }
+    if let (Some(a), Some(b)) = (neck, torso) {
+        pairs.push(("neck-torso", a, b));
+    }
+    if let (Some(a), Some(b)) = (torso, obi) {
+        pairs.push(("torso-obi", a, b));
+    }
+    if let (Some(a), Some(b)) = (obi, skirt) {
+        pairs.push(("obi-skirt", a, b));
+    }
+    if let (Some(a), Some(b)) = (side_in_r, side_lo_r) {
+        pairs.push(("side-hair-R", a, b));
+    }
+    if let (Some(a), Some(b)) = (side_in_l, side_lo_l) {
+        pairs.push(("side-hair-L", a, b));
+    }
+    if pairs.is_empty() {
+        return Ok(());
+    }
+
+    // Filter to pairs that actually touch/overlap in rest pose
+    doc.reset_params(puppet);
+    puppet.update();
+    let active_pairs: Vec<(&'static str, usize, usize)> = pairs
+        .into_iter()
+        .filter(|&(_, a, b)| {
+            matches!(
+                (mesh_canvas_aabb(puppet, a), mesh_canvas_aabb(puppet, b)),
+                (Some(ba), Some(bb)) if aabb_gap_px(ba, bb) <= 1.0
+            )
+        })
+        .collect();
+    if active_pairs.is_empty() {
+        return Ok(());
+    }
+
+    // Build extreme pose sweep from available head/body/hair parameters
+    let sweep_ids = [
+        "ParamAngleX",
+        "ParamAngleY",
+        "ParamAngleZ",
+        "ParamBodyAngleX",
+        "ParamBodyAngleZ",
+        "ParamHairSide",
+    ];
+    let mut poses: Vec<(String, Vec<(String, f32)>)> = Vec::new();
+    for id in sweep_ids {
+        if let Some(p) = doc.payload.model.parameters.iter().find(|p| p.id.eq_ignore_ascii_case(id))
+        {
+            if (p.min - p.default).abs() > 1e-3 {
+                poses.push((format!("{}={}", p.id, p.min), vec![(p.id.clone(), p.min)]));
+            }
+            if (p.max - p.default).abs() > 1e-3 {
+                poses.push((format!("{}={}", p.id, p.max), vec![(p.id.clone(), p.max)]));
+            }
+        }
+    }
+    if poses.is_empty() {
+        return Ok(());
+    }
+
+    let mut worst: Vec<(f32, String)> = vec![(0.0, String::new()); active_pairs.len()];
+    for (lbl, kv) in &poses {
+        doc.reset_params(puppet);
+        doc.apply_params(puppet, kv)?;
+        puppet.update();
+        for (idx, &(_, a, b)) in active_pairs.iter().enumerate() {
+            if let (Some(ba), Some(bb)) = (mesh_canvas_aabb(puppet, a), mesh_canvas_aabb(puppet, b))
+            {
+                let gap = aabb_gap_px(ba, bb);
+                if let Some(slot) = worst.get_mut(idx)
+                    && gap > slot.0
+                {
+                    *slot = (gap, lbl.clone());
+                }
+            }
+        }
+    }
+
+    for ((label, _, _), (gap, pose)) in active_pairs.into_iter().zip(worst) {
+        if gap > 2.5 {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "joint-detach",
+                target: label.into(),
+                message: format!(
+                    "coupled meshes separated by {gap:.1}px gap at {pose} (check parent hierarchy / shared C1 warp)"
+                ),
+            });
+        }
+    }
     Ok(())
 }
 

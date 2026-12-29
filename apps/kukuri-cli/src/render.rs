@@ -5,6 +5,7 @@
 //! optional `--crop`, background fills, and `--poses` + `--grid` contact sheets.
 
 use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ayatsuri_core::{Puppet, palette};
@@ -60,6 +61,7 @@ pub struct ShotOpts {
     pub mesh: Option<String>,
     pub crop: bool,
     pub bg: Bg,
+    pub bg_image: Option<PathBuf>,
     pub aa: usize,
     pub cpu: bool,
     pub poses: Vec<String>,
@@ -76,6 +78,7 @@ impl Default for ShotOpts {
             mesh: None,
             crop: false,
             bg: Bg::Transparent,
+            bg_image: None,
             aa: 2,
             cpu: false,
             poses: Vec::new(),
@@ -122,7 +125,12 @@ pub fn render_shot(doc: &Doc, opts: &ShotOpts) -> Result<RenderedImage, String> 
         let rect = compute_view(&puppet, keep.as_ref(), opts.crop)?;
         let (w, h, mut rgba) =
             draw_frame(&mut gpu, &puppet, &textures, opts.width, rect, keep.as_ref(), opts.aa)?;
-        apply_bg(&mut rgba, opts.bg);
+        if let Some(bg_path) = &opts.bg_image {
+            let bg_px = load_bg_image_fitted(bg_path, w, h)?;
+            composite_over_bg_image(&mut rgba, &bg_px);
+        } else {
+            apply_bg(&mut rgba, opts.bg);
+        }
         return Ok(RenderedImage { width: w, height: h, rgba, backend, tiles: 1 });
     }
 
@@ -314,6 +322,48 @@ pub(crate) fn draw_frame(
         return Ok(out);
     }
     Ok(render_cpu(puppet, textures, w, rect, keep, aa))
+}
+
+pub(crate) fn load_bg_image_fitted(
+    path: &Path,
+    target_w: u32,
+    target_h: u32,
+) -> Result<Vec<u8>, String> {
+    let img = image::open(path).map_err(|e| format!("{}: {e}", path.display()))?.into_rgba8();
+    let (sw, sh) = (img.width().max(1), img.height().max(1));
+    let scale = (target_w as f64 / sw as f64).max(target_h as f64 / sh as f64);
+    let nw = ((sw as f64 * scale).ceil() as u32).max(target_w);
+    let nh = ((sh as f64 * scale).ceil() as u32).max(target_h);
+    let resized = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle);
+    let ox = (nw - target_w) / 2;
+    let oy = (nh - target_h) / 2;
+    let cropped = image::imageops::crop_imm(&resized, ox, oy, target_w, target_h).to_image();
+    Ok(cropped.into_raw())
+}
+
+pub(crate) fn composite_over_bg_image(rgba: &mut [u8], bg_rgba: &[u8]) {
+    for ([fr, fg_c, fb, fa], &[br, bg_c, bb, ba]) in
+        rgba.as_chunks_mut::<4>().0.iter_mut().zip(bg_rgba.as_chunks::<4>().0.iter())
+    {
+        let sa = f32::from(*fa) / 255.0;
+        let baf = f32::from(ba) / 255.0;
+        let out_a = sa + baf * (1.0 - sa);
+        if out_a <= 1e-6 {
+            *fr = 0;
+            *fg_c = 0;
+            *fb = 0;
+            *fa = 0;
+            continue;
+        }
+        let blend = |sc: u8, bc: u8| -> u8 {
+            let v = (f32::from(sc) * sa + f32::from(bc) * baf * (1.0 - sa)) / out_a;
+            v.round().clamp(0.0, 255.0) as u8
+        };
+        *fr = blend(*fr, br);
+        *fg_c = blend(*fg_c, bg_c);
+        *fb = blend(*fb, bb);
+        *fa = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
 }
 
 pub(crate) fn apply_bg(rgba: &mut [u8], bg: Bg) {
