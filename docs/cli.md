@@ -3,8 +3,9 @@
 `kukuri` (`apps/kukuri-cli`) is a minimal, token-efficient headless CLI for inspecting, screenshotting, and editing 2D puppet models (`.aom`, `.moc3`/`.model3.json`, `.cmo3`, `.psd`/`.kra`/`.clip`, `.png`/`.jpg`) without launching the GUI editor.
 
 Designed to keep AI agent context clean:
-- **8 top-level commands** and a **13-line `--help`**.
+- **9 top-level commands** and a compact `--help`.
 - **Capped, single-line TSV output** by default (`--limit 80`, `--part`, `--search`, `--tree`) with optional `--json`.
+- **Zero-vision-token quality gate (`kukuri check`)** that detects eyelid/lip contour mismatches, closed sclera/cavity leaks, unsubdivided warp quads, unclipped irises/tongues, and missing hair physics before rendering videos — plus optional `--sheet OUT.png` for a single auto-cropped face alignment check.
 - **Single-call batch edits** (`kukuri patch`) to apply many part/rig operations in one pass.
 - **GPU offscreen screenshots & video/GIF** (`ayatsuri-render` + MSAA) with automatic multi-threaded CPU fallback, **isolated `--part`/`--mesh` + `--crop`**, **multi-pose contact sheets (`--poses` + `--grid`)**, and **headless `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence rendering** (`kukuri video`).
 
@@ -58,6 +59,10 @@ kukuri rig model.aom set-physics physics.physics3.json
 
 # 5. Batch JSON patch (file or stdin '-')
 kukuri patch model.aom ops.json -o edited.aom
+
+# 5b. Automated rig & eyelid/mouth alignment quality gate (run BEFORE rendering video!)
+kukuri check model.aom --strict
+kukuri check model.aom --strict --sheet face_verify.png
 
 # 6. Convert / export (.aom, .moc3 bundle, .cmo3)
 kukuri export artwork.psd model.aom

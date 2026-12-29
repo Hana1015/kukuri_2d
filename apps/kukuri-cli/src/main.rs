@@ -3,6 +3,7 @@
 
 #![forbid(unsafe_code)]
 
+mod check;
 mod doc;
 mod inspect;
 mod ops;
@@ -17,6 +18,7 @@ use std::path::PathBuf;
 
 use serde_json::json;
 
+use crate::check::CheckOpts;
 use crate::doc::Doc;
 use crate::inspect::ListOpts;
 use crate::ops::Op;
@@ -29,6 +31,7 @@ kukuri — minimal headless CLI for 2D puppet models (.aom/.moc3/.cmo3/.psd)
 Usage:
   kukuri info   <model> [--json]
   kukuri list   <model> <parts|meshes|deformers|params|anims|exprs> [--part ID] [--search Q] [--limit N] [--tree] [--json]
+  kukuri check  <model> [--strict] [--sheet OUT.png] [-w PX] [--cpu] [--json]
   kukuri shot   <model> [-o OUT.png] [-w PX] [--param ID=VAL]... [--expr NAME] [--part ID] [--mesh ID] [--crop] [--bg COLOR] [--poses SPEC --grid N] [--cpu]
   kukuri video  <model> [-o OUT.mp4|gif|webm|mov] [-w PX] [--fps N] [--duration SEC] [--anim NAME|--motion FILE|--script JSON|--poses SPEC] [--bg COLOR] [--audio FILE] [--cpu]
   kukuri part   <model> <create|delete|delete-mesh|move|rename|show|hide|opacity|order|spread-orders|mask|color|offscreen> ... [-o OUT.aom]
@@ -120,6 +123,16 @@ Usage: kukuri export <model> <out> [options]
   --name STEM              Output file stem (default: model name)
   --json                   Emit compact JSON metadata";
 
+const HELP_CHECK: &str = "\
+Usage: kukuri check <model> [options]
+  Automated rig & contour quality gate (eye/mouth alignment, closed leaks,
+  mesh subdivision, clipping masks, deformer health, hair physics).
+  --strict              Fail (exit 1) on warnings as well as errors
+  --sheet PATH          Save 1-shot auto-cropped face alignment PNG sheet
+  -w, --width PX        Sheet width in pixels (default: 960)
+  --cpu                 Force CPU rasterizer instead of GPU
+  --json                Emit compact JSON report";
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
@@ -149,6 +162,7 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
     match cmd {
         "info" => cmd_info(rest),
         "list" | "ls" => cmd_list(rest),
+        "check" | "lint" => cmd_check(rest),
         "shot" | "render" => cmd_shot(rest),
         "video" | "vid" => cmd_video(rest),
         "part" => cmd_part(rest),
@@ -908,4 +922,42 @@ fn cmd_export(args: &[String]) -> Result<String, String> {
         .map_err(|e| e.to_string());
     }
     Ok(format!("exported {} file(s) -> {}", files.len(), out_path.display()))
+}
+
+fn cmd_check(args: &[String]) -> Result<String, String> {
+    if args.is_empty() || has_help(args) {
+        return Ok(HELP_CHECK.into());
+    }
+    let mut model_path: Option<PathBuf> = None;
+    let mut opts = CheckOpts::default();
+    let mut i = 0;
+    while i < args.len() {
+        let Some(a) = args.get(i).map(String::as_str) else { break };
+        match a {
+            "--strict" => opts.strict = true,
+            "--cpu" => opts.cpu = true,
+            "--json" => opts.json = true,
+            "--sheet" => opts.sheet = Some(PathBuf::from(next_val(args, &mut i, "--sheet")?)),
+            "-w" | "--width" => {
+                let raw = next_val(args, &mut i, "-w")?;
+                opts.sheet_width = raw.parse().map_err(|_| format!("invalid width '{raw}'"))?;
+            }
+            s if s.starts_with('-') => return Err(format!("unknown flag '{s}'")),
+            s => {
+                if model_path.is_some() {
+                    return Err(format!("unexpected argument '{s}'"));
+                }
+                model_path = Some(PathBuf::from(s));
+            }
+        }
+        i += 1;
+    }
+    let model_path = model_path.ok_or("model path is required")?;
+    let doc = Doc::load(&model_path)?;
+    let report = check::run_check(&doc, &opts)?;
+    let text = check::format_report(&report, opts.json)?;
+    if report.errors > 0 || (opts.strict && report.warnings > 0) {
+        return Err(text);
+    }
+    Ok(text)
 }

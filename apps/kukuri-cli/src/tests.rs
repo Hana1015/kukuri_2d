@@ -531,3 +531,127 @@ fn video_renders_gif_png_frames_and_script_timeline() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_catches_misaligned_eye_and_passes_aligned_rig() {
+    let dir = temp_dir("check");
+    let mut model = Model {
+        canvas: Canvas {
+            width: 100.0,
+            height: 100.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            pixels_per_unit: 1.0,
+        },
+        ..Model::default()
+    };
+    model.parameters.push(Parameter {
+        id: "ParamEyeLOpen".into(),
+        min: 0.0,
+        max: 1.0,
+        default: 1.0,
+        repeat: false,
+        decimals: 2,
+        blend_shape: false,
+    });
+    model.parts.push(Part {
+        id: "PartEyeL".into(),
+        parent_part: None,
+        visible: true,
+        enabled: true,
+        binding: Binding::default(),
+        draw_orders: vec![100.0],
+        offscreen: None,
+        blend_shapes: Vec::new(),
+    });
+    // EyeWhiteL (y=30..60), IrisL (unclipped initially!), UpperLashL (y=24..34), LowerLashL (y=56..64)
+    model.art_meshes.push(quad_mesh(
+        "EyeWhiteL",
+        Some(0),
+        [20.0, 30.0, 80.0, 60.0],
+        [0.05, 0.05, 0.45, 0.45],
+        100.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "IrisL",
+        Some(0),
+        [35.0, 35.0, 65.0, 55.0],
+        [0.55, 0.05, 0.95, 0.45],
+        110.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "UpperLashL",
+        Some(0),
+        [18.0, 24.0, 82.0, 34.0],
+        [0.05, 0.55, 0.45, 0.95],
+        120.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "LowerLashL",
+        Some(0),
+        [18.0, 56.0, 82.0, 64.0],
+        [0.55, 0.55, 0.95, 0.95],
+        120.0,
+    ));
+    let payload = AomPayload {
+        meta: Meta { name: "eye_check".into(), tool: "test".into(), ..Meta::default() },
+        model,
+        textures: vec![serde_bytes::ByteBuf::from(sample_atlas_png())],
+        ..AomPayload::default()
+    };
+    let bad_path = dir.join("bad_eye.aom");
+    std::fs::write(&bad_path, ayatsuri_format::write(&payload).unwrap()).unwrap();
+    let bm = bad_path.to_str().unwrap();
+
+    // Create a Warp on unsubdivided EyeWhiteL without closing it at ParamEyeLOpen=0
+    run(&s(&[
+        "rig",
+        bm,
+        "add-deformer",
+        "warp",
+        "WarpEyeWhiteL",
+        "--objects",
+        "EyeWhiteL",
+        "--rows",
+        "2",
+        "--cols",
+        "4",
+    ]))
+    .unwrap();
+    let bad_err = run(&s(&["check", bm, "--cpu"])).unwrap_err();
+    assert!(bad_err.contains("low-subdiv"), "expected low-subdiv in: {bad_err}");
+    assert!(bad_err.contains("missing-clip"), "expected missing-clip in: {bad_err}");
+    assert!(bad_err.contains("eye-closed-leak"), "expected eye-closed-leak in: {bad_err}");
+
+    // Now fix all 3 defects: subdivide, clip IrisL to EyeWhiteL, fade EyeWhiteL at Open=0
+    let fix_ops = dir.join("fix.json");
+    std::fs::write(
+        &fix_ops,
+        r#"{
+          "ops": [
+            { "op": "subdivide", "target": "EyeWhiteL", "times": 2 },
+            { "op": "set-masks", "mesh": "IrisL", "masks": ["EyeWhiteL"] },
+            { "op": "add-keys", "target": "EyeWhiteL", "param": "ParamEyeLOpen", "keys": [0.0, 0.1, 1.0] },
+            { "op": "set-opacity", "target": "EyeWhiteL", "opacity": 0.0, "params": { "ParamEyeLOpen": 0.0 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let good_path = dir.join("good_eye.aom");
+    run(&s(&["patch", bm, fix_ops.to_str().unwrap(), "-o", good_path.to_str().unwrap()])).unwrap();
+
+    let sheet = dir.join("verify_sheet.png");
+    let ok = run(&s(&[
+        "check",
+        good_path.to_str().unwrap(),
+        "--strict",
+        "--cpu",
+        "--sheet",
+        sheet.to_str().unwrap(),
+    ]))
+    .unwrap();
+    assert!(ok.starts_with("PASS\t"), "expected PASS, got: {ok}");
+    assert!(sheet.is_file(), "expected auto-cropped alignment sheet to exist");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
