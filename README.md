@@ -1,444 +1,169 @@
 <div align="center">
-    <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="assets/logo-light.png">
-        <img alt="Ayatsuri2D" src="assets/logo-light.png" width="380">
-    </picture>
 
-# 操り2D · Ayatsuri2D
+# 括り2D · kukuri_2d
 
-**A free, open-source editor for rigging and animating 2D puppets.**<br>
-Bring in your layered artwork, rig it, give it physics, and export a model that
-runs in VTube Studio. On Windows, macOS and Linux.
+**An AI-agent-friendly headless CLI & rigging fork of [Ayatsuri2D](https://github.com/Ayatsuri2D/ayatsuri_2d).**<br>
+Inspect, rig, validate, render screenshots & videos, and export Live2D-compatible models (`.aom`, `.moc3`, `.cmo3`) from the command line without bloating agent context — alongside the full open-source 2D puppet editor.
 
-[![Latest release](https://img.shields.io/github/v/release/Ayatsuri2D/ayatsuri_2d?label=download&color=e85d8a)](https://github.com/Ayatsuri2D/ayatsuri_2d/releases)
-[![CI](https://github.com/Ayatsuri2D/ayatsuri_2d/actions/workflows/ci.yml/badge.svg)](https://github.com/Ayatsuri2D/ayatsuri_2d/actions/workflows/ci.yml)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSING.md)
-[![Platforms](https://img.shields.io/badge/Windows%20·%20macOS%20·%20Linux-555)](https://ayatsuri-2d.org/download/)
+[![Fork of Ayatsuri2D](https://img.shields.io/badge/fork%20of-Ayatsuri2D-e85d8a)](https://github.com/Ayatsuri2D/ayatsuri_2d)
 ![moc3](https://img.shields.io/badge/moc3-3.0%20to%205.3-brightgreen)
 [![Rust](https://img.shields.io/badge/Rust-2024-orange?logo=rust&logoColor=white)](https://www.rust-lang.org/)
-[![Website](https://img.shields.io/badge/ayatsuri--2d.org-website-f08e1e)](https://ayatsuri-2d.org)
-[![Discord](https://img.shields.io/badge/Discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/kwJNG69RAA)
 
-[**Website**](https://ayatsuri-2d.org) · [**Discord**](https://discord.gg/kwJNG69RAA) · [**Download**](#download) · [Features](#features) · [Status](#status) · [Build from source](#build-from-source) · [Docs](#documentation) · [Support the project](#support-the-project)
+[Why kukuri_2d?](#why-kukuri_2d) · [`kukuri` CLI](#kukuri-cli) · [Quick Start](#quick-start) · [Quality Gate](#automated-quality-gate-kukuri-check) · [Editor & Runtime](#ayatsuri2d-editor--runtime) · [Docs](#documentation) · [Licensing](#upstream--licensing)
 
 </div>
 
-<p align="center">
-  <img src="docs/media/hero.png" alt="The Ayatsuri2D editor with a rigged model: the face mesh rigged under a Warp deformer, parameter folders with 2D Pads, the deformer tree and the parts" width="900">
-  <br>A rigged model in the editor: mesh wireframe, keyed parameters in folders, the deformer tree and parts.
-  <br>Model art by <b>PuruPuru_San</b>, used with permission. Thank you!
-</p>
-
 ---
 
-`操り` (*ayatsuri*) is the working of a puppet: the strings, the hands, the
-craft of making a jointed figure move as though it were alive. That is what
-this software does, and what a rigger does.
+## Why `kukuri_2d`?
 
-## What is it?
+`kukuri_2d` is forked from [**Ayatsuri2D**](https://github.com/Ayatsuri2D/ayatsuri_2d) to add a first-class, **headless CLI (`kukuri`)** tailored for AI coding agents and automated rigging pipelines:
 
-Ayatsuri2D is a rigging editor for **Live2D-style models**, the moving 2D
-characters used by VTubers, games and visual novels. You start from a layered
-drawing, cut each layer into a mesh, and connect the meshes to **parameters**
-(head angle, eye open, mouth shape) through deformers. Move a slider and the
-drawing turns its head, blinks, and its hair swings.
+- **Token-efficient by design**: 9 focused commands, compact `--help`, and capped single-line TSV output (`--limit`, `--part`, `--search`, `--tree`) with optional `--json` — keeping agent context windows clean.
+- **Zero-vision-token quality gate (`kukuri check`)**: mechanically catches misaligned eyelids/mouth contours, closed-eye/mouth leaks, unsubdivided warp quads, missing clipping masks, NaN deformers, and missing hair physics in `<1s` **before** spending vision tokens on screenshots or video renders.
+- **Precision batch rigging (`kukuri patch`)**: apply entire rig specs in one pass — mesh subdivision, exact rotation pivots, exact warp deformer bounds and absolute control-point coordinates, keyforms, opacity/order/masking, and Live2D `.physics3.json` pendulums.
+- **Headless GPU rendering (`kukuri shot` & `kukuri video`)**: offscreen GPU MSAA rendering (`ayatsuri-render`) with automatic multi-threaded CPU fallback. Generate isolated `--part`/`--mesh` crops, multi-pose `--poses`/`--grid` contact sheets, and `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence videos with real physics stepping and audio.
+- **Full ecosystem compatibility**: reads `.aom`, `.moc3`/`.model3.json` (3.0–5.3), `.cmo3`, `.psd`, `.kra`, `.clip`, `.png`/`.jpg`; exports `.aom`, VTube Studio–ready `.moc3` bundles, and `.cmo3` projects.
 
-It reads and writes the formats the rest of the ecosystem already uses:
+## `kukuri` CLI
 
-- **Opens** Cubism models (`.model3.json` and `.moc3`, versions 3.0 to 5.3),
-  Cubism Editor projects (`.cmo3`, rig and all), and Photoshop `.psd`,
-  Krita `.kra` and Clip Studio Paint `.clip` files.
-- **Exports** a complete moc3 bundle (model, physics, motions, expressions,
-  textures) that loads in VTube Studio, OpenVT and anything built on the
-  Cubism SDK, and a Cubism Editor project (`.cmo3`) with the rig and the
-  art as layers.
-- **Saves** its own `.aom` (Ayatsuri Open Model) format, a documented, open
-  superset of moc3.
-- **Talks** Cubism Editor's integration API, so tools made for Cubism Editor
-  (like VTube Studio's parameter sync) connect to it unchanged.
+| Command | Purpose |
+|---|---|
+| `kukuri info` | Compact model summary (parts, meshes, deformers, parameters, physics, canvas size) |
+| `kukuri list` | Filtered single-line TSV/JSON listing of `parts`, `meshes`, `params`, `deformers`, `anims`, `expressions` (`--tree`, `--part`, `--search`, `--limit`) |
+| `kukuri check` | Zero-vision-token rig & contour alignment validator (`--strict`, optional 1-shot auto-cropped face `--sheet OUT.png`) |
+| `kukuri shot` | Headless PNG/JPEG screenshots: full model, isolated `--part`/`--mesh` + `--crop`, custom `--param`, or multi-pose `--poses`/`--grid` contact sheets |
+| `kukuri video` | Headless `.mp4`/`.webm`/`.mov`/`.gif`/PNG-sequence rendering with `--script` JSON timelines, `--poses`, embedded `--anim`, `.motion3.json`, `--audio`, and live `.physics3.json` simulation |
+| `kukuri part` | Create/rename/move/hide/show parts & meshes, set opacity (base or keyed), draw order, and clipping masks |
+| `kukuri rig` | Add parameters, subdivide meshes, create rotation/warp deformers (`--pivot`, `--bounds`), add keyforms, deform warps, rotate deformers, and attach `.physics3.json` |
+| `kukuri patch` | Apply a batch JSON array (file or stdin `-`) of part, rig, exact warp-coordinate, and physics operations in a single call |
+| `kukuri export` | Convert between `.psd`/`.kra`/`.clip`, `.aom`, `.moc3` bundle (`--version 3.0..5.3`), and `.cmo3` |
 
-It is an independent, clean-room project, not a clone and not affiliated with
-Live2D Inc. See [Provenance](#provenance).
+See [`docs/cli.md`](docs/cli.md) for the complete command reference & JSON patch schema, and [`AGENTS.md`](AGENTS.md) for the recommended low-token agent rigging workflow.
 
-## Download
+## Quick Start
 
-[![Latest version](https://img.shields.io/github/v/release/Ayatsuri2D/ayatsuri_2d?label=latest&style=for-the-badge&color=e85d8a)](https://github.com/Ayatsuri2D/ayatsuri_2d/releases)
-[![Release date](https://img.shields.io/github/release-date/Ayatsuri2D/ayatsuri_2d?label=released&style=for-the-badge)](https://github.com/Ayatsuri2D/ayatsuri_2d/releases)
+### Build from source
 
-Grab the latest build from the
-[**releases page**](https://github.com/Ayatsuri2D/ayatsuri_2d/releases),
-or pick your system on [**ayatsuri-2d.org/download**](https://ayatsuri-2d.org/download/),
-which has first-launch notes for each one.
-These badges always show the newest version.
-
-| System | File | Notes |
-|---|---|---|
-| **Windows** 10 / 11 | `…-windows-x64-setup.exe` | Installer with Start Menu entry and `.aom` file association |
-| | `…-windows-x64.zip` | Portable: unzip and run `ayatsuri-launcher.exe` |
-| **macOS** 11+ | `…-macos-universal.dmg` | Apple Silicon and Intel |
-| **Linux** | `…-linux-x86_64.AppImage` | Any distro with glibc 2.43 or newer (Ubuntu 26.04, Fedora 44...): mark it executable and run |
-| | `…-linux-x86_64-compat.AppImage` | The same for glibc 2.35 and newer: Ubuntu 22.04 and 24.04, Mint 21 and 22, Debian 12 |
-| | `.deb` / `.rpm` | Debian, Ubuntu, Mint / Fedora, openSUSE (each also as `-compat`) |
-| | `.tar.gz` | Unpack and run `./install.sh` (per user, no root) |
-
-> [!NOTE]
-> The builds are not signed by Apple or Microsoft yet. On **macOS**, the first
-> time, right-click the app and choose **Open**. On **Windows**, SmartScreen may
-> warn: choose **More info**, then **Run anyway**. Every release lists SHA-256
-> checksums in `SHA256SUMS.txt`.
-
-### Verify a download
-
-`SHA256SUMS.txt` and the `.rpm` are signed with the Ayatsuri2D release key,
-[`packaging/linux/ayatsuri2d-signing-key.asc`](packaging/linux/ayatsuri2d-signing-key.asc).
-To check a download, put it next to `SHA256SUMS.txt` and `SHA256SUMS.txt.asc`
-from the same release, then:
+Requires a recent stable [Rust](https://rustup.rs) toolchain (and `ffmpeg` on `PATH` if exporting MP4/WebM/MOV via `kukuri video`; GIF and PNG frames need no external tools).
 
 ```sh
-gpg --import ayatsuri2d-signing-key.asc
-gpg --verify SHA256SUMS.txt.asc SHA256SUMS.txt
-sha256sum --check --ignore-missing SHA256SUMS.txt
+git clone https://github.com/Hana1015/kukuri_2d.git
+cd kukuri_2d
+
+# Build the headless agent CLI
+cargo build --release -p kukuri-cli
+# Binary: target/release/kukuri (or target/release/kukuri.exe on Windows)
+
+# Run CLI unit tests
+cargo test -p kukuri-cli
 ```
 
-The first command should say *Good signature*, the last *OK* for your file.
-For the `.rpm` on its own: `sudo rpm --import ayatsuri2d-signing-key.asc`,
-then `rpm --checksig` on the file.
-
-### System requirements
-
-| | Minimum | Recommended |
-|---|---|---|
-| **OS** | Windows 10 64-bit, macOS 11, or Linux x86_64 (glibc 2.43+, or 2.35+ with the `-compat` downloads) | same |
-| **CPU** | 2 cores, 64-bit (one core is enough to run it) | 4 cores or more |
-| **Memory** | 1 GB free, 2 GB to import a large Cubism project | 4 GB or more |
-| **Graphics** | integrated graphics with OpenGL 3.3, Vulkan, DirectX 12 or Metal | any dedicated GPU |
-| **Disk** | 100 MB for the app, plus your models | more if you record timelapses, which grow with a model's history |
-| **Screen** | 1280×720 | 1920×1080 |
-| **Video export** | none for GIF and PNG frames | [ffmpeg](https://ffmpeg.org) for MP4, WebM and MOV: the editor and installers download it for you, no PATH setup |
-
-Measured, not guessed, on 0.6.8 with a full VTuber model (135 meshes, 122 of them
-drawn at once with 14,584 vertices and 24,102 triangles, 176 deformers,
-55 parameters, 6 texture pages). Held to **one CPU core and
-integrated graphics** (Radeon, through OpenGL), the saved `.aom` opens in
-2.1 seconds and uses 370 MB of memory at most, about 250 MB once open, and
-100 to 150 MB of video memory. A frame takes 4 to 5 ms, so the editor keeps
-60 frames a second on that one core, using about a third of it. Importing the
-same model from its 120 MB `.cmo3` takes 3.8 seconds and peaks at 1.5 GB,
-then settles near 800 MB. More cores do not change those figures much; a
-dedicated GPU gives room for bigger textures (32768 px against 16384 px).
-
-## Features
-
-### From artwork to mesh
-
-<p align="center">
-  <img src="docs/media/mesh-edit.png" alt="Mesh Edit on a face line: the mesh over the art, with the Edit Mesh popup beside it (manual tools, Mirror Edit and the Automatic mesh presets)" width="860">
-</p>
-<p align="center">Model art by <a href="https://www.pixiv.net/users/99163365"><b>マパ*MAPA</b></a> (pixiv ID 99163365), used with permission. Thank you!</p>
-
-- **PSD, Krita and Clip Studio import**: folders become parts, layers become
-  meshes packed into texture atlases, clipping layers become masks. Import
-  into a new model, or add more art to a model you already have.
-- **Cubism project import and export**: a `.cmo3` opens with its meshes,
-  deformer tree, parameters and folders, keyforms, clipping, physics and
-  names, and a model exports as one, art and all, for riggers who finish in
-  Cubism Editor.
-- **Mesh editing**: auto mesh that follows the outline of the art (Standard,
-  Deform and Light presets), add and erase points, connect and cut edges, an
-  erase brush, 4-division. Points slide over the art instead of stretching it.
-- **Lasso, copy and paste points** between meshes, merging with the points
-  already there so two meshes line up.
-- **Texture Atlas view**: move, scale and turn pieces, check their placement,
-  and set your own page sizes. **Import Image Layer** adds a PNG or JPEG to a
-  model, and **guide images** sit under the canvas to work over.
-- **Mirror Edit** and **Edit Mesh on several meshes** at once.
-- **Glue** to stitch overlapping meshes together, with a weight brush.
-- **Clipping masks**, picked straight on the canvas.
-
-### Rigging
-
-<p align="center">
-  <img src="docs/media/rigging.png" alt="The Head Main warp deformer with its Bezier handles, keyed to the head parameters, over the whole model" width="860">
-</p>
-<p align="center">Model art by <a href="https://www.pixiv.net/users/99163365"><b>マパ*MAPA</b></a> (pixiv ID 99163365), used with permission. Thank you!</p>
-
-- **Parameters and keyforms**, with Cubism's palette tools: four-corner forms,
-  motion mirroring, Reflect, Adjust, Change, parameter folders and linked pads.
-- **Warp deformers** (grid points, the transform box, Bezier handles) and
-  **rotation deformers**. Re-parent by drag and drop; nothing on screen moves.
-- **Live, exact dragging**: the art follows every drag as it happens, and a
-  point lands exactly where you let go, even through bent warps.
-- **Deform paths**, **brush selection** with soft weights, keyed **opacity**
-  for meshes and deformers, blend modes, draw order.
-- **Blend shapes** with weight limits, as in Cubism 5.0, on meshes and warps.
-- **Multiply and screen colour** per keyform, **draw order per key**, and
-  **offscreen drawing** on parts, Cubism 5.3's way.
-- **Model Template** and **3D Rotation Expression**, to start a rig from a
-  standard one instead of from nothing.
-- **Deform Brush** types and shapes, Flip, Paste Form mirrored, Revert to
-  Original, and keys on several parameters at once.
-- **Bones** (Settings > Experimental): weighted bone chains with Weight
-  Paint, automatic weights and IK, baked to warps when a model goes out as
-  `.moc3`.
-
-<p align="center">
-  <img src="docs/media/bones.png" alt="Weight Paint on a bone chain in the bangs: the weights of four bones shown as colours over the mesh, with the Tool Details and Properties panels beside it" width="860">
-</p>
-<p align="center">Model art by <b>PuruPuru_San</b>, used with permission. Thank you!</p>
-
-### Physics and animation
-
-<p align="center">
-  <img src="docs/media/physics.png" alt="The Physics page mid-swing: input and output settings, the pendulum preview and the model blinking" width="860">
-</p>
-<p align="center">
-  <img src="docs/media/animation.png" alt="The Animation workspace: an animation's keys on the Timeline, its parameters in folders and the posed model" width="860">
-</p>
-
-- **Physics page** laid out like Cubism's, with a live pendulum preview that
-  follows the real parameters. Reads and writes `physics3.json`.
-- **Animation scenes** with curves: auto smooth, linear, stepped, inverse
-  stepped and free Bezier keys, events and fades. Reads and writes
-  `motion3.json` key for key.
-- **Compositions and sound**: animations and other compositions layered on
-  one clock (start, trim, speed, weight, fades), with WAV, MP3, FLAC or Ogg
-  sound layers and an **Audio Mixer** with a bus per audio source. Baked to
-  one `motion3.json` on export.
-- **Physics presets** of your own, and **Bake Animation from Physics**.
-- **Parameter controllers** and **animation templates** in the Animation
-  workspace; copy, cut and paste keys on the Timeline.
-- **Expressions**: reads and writes `exp3.json` (Add, Multiply, Overwrite).
-- **Render**: animations, compositions and timelapses to GIF, PNG frames,
-  MP4, WebM or MOV, drawn on the GPU, with the composition's sound mixed in.
-
-### Built to work with what you already use
-
-- **moc3 export** in versions 3.0, 3.3, 4.0, 4.2, 5.0 and 5.3, checked against
-  real Cubism exports. 5.0 is the default because VTube Studio does not open
-  5.3 yet.
-- **Unity and Godot**: a Unity package (2022.3 or newer) and Godot 4 and
-  Godot 3 addons in [`sdk`](sdk), over the same runtime as the editor.
-- **Ayatsuri API**: Cubism Editor's External Application Integration API on a
-  port you choose (22033 by default). Apps must be allowed before they can
-  drive anything, and the API window shows connected apps and live traffic.
-- **Tool API for agents**: the same API lists and runs editor tools
-  (`Ayatsuri.ListTools`, `Ayatsuri.CallTool`); the separate `ayatsuri2d-mcp`
-  project bridges them to Claude Code and other MCP clients.
-- **Never loses work**: a crash undoes the edit it interrupted, saves a
-  recovery copy and a full log, and the next start offers to recover it.
-  Autosave every two minutes.
-
-### The app
-
-<p align="center">
-  <img src="docs/media/dashboard.png" alt="The Ayatsuri2D home screen with recent models" width="900">
-</p>
-<p align="center">Model art (left) by <a href="https://www.pixiv.net/users/99163365"><b>マパ*MAPA</b></a> (pixiv ID 99163365), used with permission. Thank you!</p>
-
-- Dockable, rearrangeable panels and saved workspaces.
-- Light and dark themes, your own primary colour, interface scale, density and
-  rounded corners, reduce motion.
-- 30 rebindable shortcuts with Cubism's defaults.
-- English and Japanese installer, optional Discord Rich Presence.
-
-## Status
-
-**Ready for real rigging.** Ayatsuri2D is used on real models today, and it is moving fast.
-Save often, keep backups of models you care about, and please
-[report what breaks](https://github.com/Ayatsuri2D/ayatsuri_2d/issues).
-
-The cmo3 export is written from project files alone, without Cubism Editor
-to check against: a project it writes reads back here exactly, and the
-Editor is the judge of the rest. If it refuses one, please report it.
-
-See the [changelog](CHANGELOG.md) for what each release added.
-
-### Languages
-
-The interface is in English, Afrikaans, Dutch, Indonesian, Japanese,
-Korean and Simplified Chinese (Settings > General > Language; it follows your system by default). The
-translations were made with tools (AI and machine translation such as Google
-Translate), so expect some odd wording. Corrections are very welcome: each
-language is one JSON file in [`assets/i18n`](assets/i18n), and a file with the
-same name in your config folder's `i18n` directory overrides it without a
-rebuild. Model data (parameter, part and mesh names) is never translated.
-
-## Why
-
-Live2D Cubism is effectively the only tool for this work, and:
-
-- its editor runs on **Windows and macOS only**;
-- its licence restricts using **your own exported files** with competing
-  software;
-- its runtime reads offsets out of model files and follows them **without
-  bounds checking**:
-  [CVE-2023-27566](https://undeleted.ronsor.com/live2d-a-security-trainwreck/)
-  makes a `.moc3` an arbitrary memory write, and VTuber models are routinely
-  downloaded from strangers.
-
-## Two goals
-
-**Never crashes.** Every model file is treated as hostile: every offset and
-index is bounds-checked once, at the import boundary, before anything uses it.
-The known-malicious CVE model is rejected in the test suite, and non-test code
-denies `unwrap`, `expect` and unchecked indexing by lint, not by discipline.
-Fuzzing in CI is planned.
-
-**Never lags.** Not just fast, *predictable*: a steady 45 fps beats a 60 fps
-that hitches every few seconds. Allocation happens at load and the frame loop
-allocates nothing. A real 356-mesh model evaluates in about half a
-millisecond.
-
-More in [`docs/goals.md`](docs/goals.md).
-
-## The runtime and the C ABI
-
-The long-term product is the **runtime**, the part that makes a puppet move,
-embeddable anywhere that can call C: Unity, Unreal, Godot, Python,
-JavaScript, or an engine of your own. A frame is three calls, set, update,
-draw:
-
-```c
-#include <ayatsuri.h>
-
-ay2d_model *m = ay2d_load(bytes, len);            /* .aom or .moc3; NULL on bad input */
-uint32_t ax = (uint32_t)ay2d_parameter_index(m, "ParamAngleX");
-ay2d_set_parameters(m, &ax, &value, 1);           /* arrays in, from any thread      */
-ay2d_update(m, dt);                               /* motions, expressions, physics   */
-uint32_t n = ay2d_drawables(m, NULL, 0);          /* back to front, views, no copies */
-ay2d_drawables(m, out, n);
-```
-
-It plays the model's motions and expressions, runs its physics, loads a
-Cubism bundle file by file, tells a GPU host which meshes moved, and lets a
-tracking thread, a frame thread and a render thread share one model.
-`cargo xtask capi` builds the shared and static libraries with the header
-generated from the Rust source into `target/capi/`, then links and runs the
-C host in `crates/capi/examples/host.c` against them. The developer
-reference is [`crates/capi/docs/reference.md`](crates/capi/docs/reference.md).
-The crate is Apache-2.0 so a closed game can embed it; the editor stays GPL.
-
-## Build from source
-
-You need a recent stable [Rust](https://rustup.rs) toolchain.
+### Example agent workflow
 
 ```sh
-git clone https://github.com/Ayatsuri2D/ayatsuri_2d.git
-cd ayatsuri_2d
-cargo run --release -p ayatsuri-launcher   # the launcher, which starts the editor
-cargo run --release -p ayatsuri            # or the editor on its own
-cargo xtask ci                             # everything CI checks
+# 1. Convert layered artwork (.psd / .kra / .clip) into an .aom model
+kukuri export character.psd character.aom
+
+# 2. Inspect parts & meshes with compact TSV output
+kukuri info character.aom
+kukuri list character.aom meshes --limit 40
+
+# 3. Apply full rig + exact eye/mouth warp curves + .physics3.json in one pass
+kukuri patch character.aom rig_ops.json -o character_rigged.aom
+
+# 4. Run zero-vision-token quality gate and render 1 auto-cropped face sheet
+kukuri check character_rigged.aom --strict --sheet face_verify.png
+
+# 5. Render a multi-pose contact sheet and a physics-driven showcase video / GIF
+kukuri shot character_rigged.aom -o poses.png -w 1024 \
+  --poses "default;ParamAngleX=-25;ParamAngleX=25;ParamEyeLOpen=0,ParamEyeROpen=0" --grid 2
+kukuri video character_rigged.aom -o showcase.mp4 -w 720 --fps 30 --script timeline.json
+
+# 6. Export a VTube Studio–ready moc3 bundle (and optional Cubism .cmo3)
+kukuri export character_rigged.aom dist/vts_model --format moc3 --version 5.0
+kukuri export character_rigged.aom dist/character.cmo3
 ```
 
-Packaging scripts for every platform are in [`packaging/`](packaging).
+## Automated Quality Gate (`kukuri check`)
+
+When AI agents rig eyes and mouths from layered artwork, independent squash factors often leave visible sclera/mouth-cavity leaks or detached eyelid/lip lines across blink and speech frames. `kukuri check` evaluates the actual deformed mesh geometry across intermediate blink/speech keyframes (`0.0`, `0.25`, `0.5`, `0.75`, `1.0`) and flags issues in plain text:
+
+- `eye-closed-leak` / `mouth-closed-leak` — sclera or mouth cavity remains visible at `open = 0.0`
+- `eye-upper-leak` / `eye-lower-leak` / `eye-line-gap` & `mouth-*` — sclera/cavity protruding past or separating from lash/lip contours at intermediate frames
+- `low-subdiv` — unsubdivided quad meshes (`< 9` vertices) inside curved warp deformers
+- `missing-clip` — unclipped iris, eye highlight, or tongue meshes
+- `nan-deformer` / `no-physics` — invalid deformer coordinates or hair sway parameters without `.physics3.json`
+
+Use `--strict` to exit non-zero on warnings as well as errors, and `--sheet OUT.png` to generate a single auto-cropped 2x3 face contact sheet only after all geometric checks pass. Detailed rigging rules live in [`AGENTS.md`](AGENTS.md).
+
+## Ayatsuri2D Editor & Runtime
+
+`kukuri_2d` retains the full upstream **Ayatsuri2D** GUI editor, safe runtime, and C ABI:
+
+- **GUI Editor**: mesh editing, auto-mesh, glue, clipping masks, warp & rotation deformers, blend shapes, bones (experimental), live pendulum physics, animation timeline with audio mixer, expressions, and Cubism External Application Integration API.
+- **Safe & predictable runtime**: bounds-checked `.moc3` loader (`openmoc3`), zero-allocation frame evaluation, and embeddable C ABI (`ayatsuri-capi`) with Unity & Godot bindings in [`sdk/`](sdk).
+- **Prebuilt GUI installers**: for official Ayatsuri2D desktop releases, website, and community support, see the upstream [**Ayatsuri2D releases**](https://github.com/Ayatsuri2D/ayatsuri_2d/releases) and [**ayatsuri-2d.org**](https://ayatsuri-2d.org).
+
+```sh
+# Build & run the GUI editor from this repo
+cargo run --release -p ayatsuri-launcher   # launcher + editor
+cargo run --release -p ayatsuri            # editor directly
+cargo xtask ci                             # full workspace checks
+```
 
 <details>
 <summary><b>Project layout</b></summary>
 
 ```
-crates/format       ayatsuri-format   the model types and the .aom format
+apps/kukuri-cli                       headless agent CLI (`kukuri` binary)
+apps/ayatsuri                         GUI editor application
+apps/ayatsuri-launcher                GUI launcher and splash
+crates/format       ayatsuri-format   model types and the .aom format
 crates/core         ayatsuri-core     deformation, physics, masking, animation,
                                       draw order, editing; no I/O, no renderer
 crates/import       ayatsuri-import   moc3, model3/physics3/motion3/exp3 JSON,
                                       PSD, Krita, Clip Studio and cmo3 in;
                                       moc3 and cmo3 out
 crates/openmoc3     openmoc3          standalone safe reader for .moc3 files
-crates/render       ayatsuri-render   the GPU renderer
-crates/editor       ayatsuri-editor   the editor: panels, canvas, windows, API
-crates/capi         ayatsuri-capi     the C ABI: ayatsuri.h, shared and static libs
-apps/ayatsuri                         the editor app
-apps/ayatsuri-launcher                the launcher and splash
+crates/render       ayatsuri-render   GPU offscreen & realtime renderer
+crates/editor       ayatsuri-editor   editor panels, canvas, windows, API
+crates/capi         ayatsuri-capi     C ABI: ayatsuri.h, shared and static libs
 packaging/                            Windows, macOS and Linux packages
 xtask                                 cargo xtask ci | layers | credits | capi
 ```
-
-`ayatsuri-core` never depends on `openmoc3`: the moc3 parser is the
-hostile-input surface and stays isolated, and `openmoc3` is useful on its own.
 
 </details>
 
 ## Documentation
 
-The user guide and tutorials are on the website:
-[**ayatsuri-2d.org/docs**](https://ayatsuri-2d.org/docs/) and
-[**ayatsuri-2d.org/tutorials**](https://ayatsuri-2d.org/tutorials/).
-The technical documents live in this repo:
-
-| | |
+| Document | Contents |
 |---|---|
-| [`docs/goals.md`](docs/goals.md) | what the project guarantees, and how it is tested |
-| [`docs/architecture.md`](docs/architecture.md) | the crates and how they depend on each other |
-| [`docs/format.md`](docs/format.md) | the model format, and moc3 compatibility |
-| [`docs/aom-format.md`](docs/aom-format.md) | the `.aom` file format, normative |
-| [`docs/physics.md`](docs/physics.md) | how hair, cloth and accessories move |
-| [`docs/integration.md`](docs/integration.md) | embedding the runtime, and the plugin protocol |
-| [`docs/cli.md`](docs/cli.md) | `kukuri` headless agent CLI: inspect, screenshot, part edit, rig, batch patch, export |
-| [`docs/provenance.md`](docs/provenance.md) | where the format knowledge came from |
+| [`docs/cli.md`](docs/cli.md) | `kukuri` headless CLI reference, examples, and JSON patch format |
+| [`AGENTS.md`](AGENTS.md) | Agent rigging rules & low-token `kukuri check` workflow |
+| [`docs/goals.md`](docs/goals.md) | Safety and performance guarantees |
+| [`docs/architecture.md`](docs/architecture.md) | Crate layout and layer rules |
+| [`docs/format.md`](docs/format.md) | Model format and `.moc3` compatibility |
+| [`docs/aom-format.md`](docs/aom-format.md) | Normative `.aom` file format specification |
+| [`docs/physics.md`](docs/physics.md) | Pendulum physics specification |
+| [`docs/integration.md`](docs/integration.md) | Runtime embedding and integration API |
+| [`docs/provenance.md`](docs/provenance.md) | Clean-room provenance statement |
 
-## Contributing
+## Upstream & Licensing
 
-Bug reports, ideas, test results and translations are as welcome as code.
-See [CONTRIBUTING.md](CONTRIBUTING.md) for how, and the
-[code of conduct](CODE_OF_CONDUCT.md) for how we treat each other.
+`kukuri_2d` is a fork of [**Ayatsuri2D**](https://github.com/Ayatsuri2D/ayatsuri_2d) and preserves its licensing structure (see [`LICENSING.md`](LICENSING.md)):
 
-For ideas, questions and showing off what you rig, come talk on
-[Discord](https://discord.gg/kwJNG69RAA). Bugs still go to
-[Issues](https://github.com/Ayatsuri2D/ayatsuri_2d/issues), with your log attached.
+- **Repository / GUI Editor / `kukuri-cli`**: **GPL-3.0** ([`LICENSE`](LICENSE))
+- **Runtime (`ayatsuri-core`, `ayatsuri-format`, `ayatsuri-import`) & `openmoc3`**: **MIT**
+- **C ABI (`ayatsuri-capi`)**: **Apache-2.0**
 
-Bug reports, security problems and anything else can also be emailed to
-[support@ayatsuri-2d.org](mailto:support@ayatsuri-2d.org). If you are
-expecting a reply, check your spam folder.
+### Artwork & Provenance
 
-## Support the project
+Sample screenshots in `docs/media/` contain artwork by **PuruPuru_San** and **マパ\*MAPA** ([pixiv ID 99163365](https://www.pixiv.net/users/99163365)), used in upstream Ayatsuri2D with permission; the artwork remains theirs and is not covered by this repository's licenses.
 
-Ayatsuri2D is free and always will be, developed by its community. Donations
-are welcome and always optional; they go towards running and developing the
-project:
-
-<p>
-  <a href="https://buymeacoffee.com/ayatsuri2d"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?style=for-the-badge&logo=buymeacoffee&logoColor=black"></a>
-</p>
-
-Reporting bugs, sharing what you rig with it, and starring the repo help too.
-
-## Licensing
-
-Deliberately not uniform: the editor is **GPL-3.0**, the runtime (`core`,
-`format` and `import`) is **MIT** so closed games and apps can embed it,
-`openmoc3` is **MIT** so the format work flows back to the community it came
-from, and the C ABI is **Apache-2.0**. See [`LICENSING.md`](LICENSING.md).
-
-## Thanks
-
-- **[@Arzumify](https://github.com/Arzumify)** wrote the Nix flake.
-- **[@spoonypirate](https://github.com/spoonypirate)** made file dialogs
-  work in the Nix package.
-- **[@KNN-07](https://github.com/KNN-07)** fixed inherited clipping painting
-  over the face on export.
-- **[@seoriboi](https://github.com/seoriboi)** suggested features, reported
-  bugs and tried test builds before release.
-- Everyone who tests builds, reports what breaks and corrects translations.
-
-## Artwork
-
-The model in the top and bones screenshots is drawn by **PuruPuru_San**. The
-model in the Mesh Edit, rigging and home screen screenshots is drawn by
-**マパ\*MAPA** ([pixiv profile](https://www.pixiv.net/users/99163365), ID
-99163365). Both kindly let us use their art to show the editor. Thank you!
-The artwork remains theirs: it is not covered by this repository's licences,
-so please don't reuse it without their permission.
-
-## Provenance
-
-No Live2D software has been installed, no Live2D binary disassembled or
-decompiled, no Live2D SDK or framework source read or ported, and no
-contributor has accepted a Live2D licence agreement. Format knowledge comes
-from Live2D's own published specifications, permissively licensed community
-work, and independent analysis of model files obtained under their creators'
-terms. See [`docs/provenance.md`](docs/provenance.md).
+No Live2D software has been installed, disassembled, or decompiled, and no Live2D SDK source has been read or ported. See [`docs/provenance.md`](docs/provenance.md).
 
 ---
 
-<sub>Maintained by the **Ayatsuri2D** organization and contributors. Ayatsuri2D is built and run by its own community, separately from Live2D Inc. (once Cybernoids Co., Ltd.). Live2D Inc. and its group companies have no part in it: they did not approve it, back it or pay for it. Live2D and Cubism are Live2D Inc. trademarks, and other names belong to their owners. We name them only to say which files Ayatsuri2D reads and writes. Please do not
-contact Live2D about it.</sub>
+<sub>`kukuri_2d` is forked from **Ayatsuri2D** and maintained independently. Neither `kukuri_2d` nor Ayatsuri2D is affiliated with, endorsed by, or sponsored by Live2D Inc. Live2D and Cubism are trademarks of Live2D Inc., named only to describe file format compatibility.</sub>
