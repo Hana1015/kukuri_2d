@@ -198,10 +198,27 @@ pub enum Op {
         #[serde(default)]
         json: Option<Value>,
     },
+    /// Cubism-style skinning: cut a long mesh along `path` (root-to-tip in
+    /// model units), chain rotation deformers, glue the cuts, and create
+    /// per-joint angle parameters.
+    Skin {
+        target: String,
+        path: Vec<[f32; 2]>,
+        #[serde(default = "default_skin_range")]
+        range: f32,
+        #[serde(default)]
+        param_prefix: Option<String>,
+        #[serde(default)]
+        parent: Option<String>,
+    },
 }
 
 fn default_subdivide_times() -> u32 {
     2
+}
+
+fn default_skin_range() -> f32 {
+    35.0
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -931,6 +948,56 @@ pub fn apply_op(doc: &mut Doc, op: &Op) -> Result<String, String> {
             let groups = rig.groups.len();
             doc.payload.model.physics = Some(rig);
             Ok(format!("set-physics ({groups} groups)"))
+        }
+        Op::Skin { target, path, range, param_prefix, parent } => {
+            let mi = doc.find_mesh(target).ok_or_else(|| format!("no mesh '{target}'"))?;
+            if path.len() < 2 {
+                return Err("skin requires at least 2 path points".into());
+            }
+            let prefix =
+                param_prefix.clone().unwrap_or_else(|| format!("ParamSkin_{}_", doc.mesh_name(mi)));
+            let sk = ayatsuri_core::skin::skin(
+                &mut doc.payload.model,
+                mi,
+                path,
+                range.abs().max(1.0),
+                &prefix,
+            )
+            .map_err(|e| format!("skin {target}: {e:?}"))?;
+            if let Some(par_name) = parent
+                && let Some(&root_def) = sk.deformers.first()
+            {
+                let p_opt = if par_name.is_empty() || par_name.eq_ignore_ascii_case("root") {
+                    None
+                } else {
+                    Some(
+                        doc.find_deformer(par_name)
+                            .ok_or_else(|| format!("no deformer '{par_name}'"))?,
+                    )
+                };
+                edit::set_parent(&mut doc.payload.model, edit::Child::Deformer(root_def), p_opt);
+            }
+            // Register human-readable names for created params in display info
+            for &pi in &sk.params {
+                if let Some(param) = doc.payload.model.parameters.get(pi) {
+                    let id = param.id.clone();
+                    let names = &mut doc.display_mut().param_names;
+                    if names.len() <= pi {
+                        names.resize(pi + 1, String::new());
+                    }
+                    if let Some(slot) = names.get_mut(pi)
+                        && slot.is_empty()
+                    {
+                        *slot = id;
+                    }
+                }
+            }
+            Ok(format!(
+                "skin {target} ({} pieces, {} joints, {} params)",
+                sk.pieces.len(),
+                sk.deformers.len(),
+                sk.params.len()
+            ))
         }
     }
 }

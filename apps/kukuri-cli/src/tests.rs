@@ -1005,3 +1005,98 @@ fn check_catches_inverted_anatomical_layer_order() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn skin_op_creates_glued_chain_and_exports_moc3() {
+    let dir = temp_dir("skin_op");
+    let model = fixture_aom(&dir);
+    let m = model.to_str().unwrap();
+
+    // Subdivide MeshHair so cutting along a 4-point chain produces non-empty pieces
+    let patch_path = dir.join("skin_ops.json");
+    std::fs::write(
+        &patch_path,
+        r#"{
+          "ops": [
+            { "op": "subdivide", "target": "MeshHair", "times": 3 },
+            { "op": "create-deformer", "kind": "rotation", "id": "RotHead", "objects": ["MeshFace", "MeshHair"], "pivot": [0.0, 0.0] },
+            { "op": "skin", "target": "MeshHair", "path": [[25.0, 15.0], [42.0, 15.0], [58.0, 15.0], [75.0, 15.0]], "range": 30.0, "param_prefix": "ParamHairChain_", "parent": "RotHead" }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let out_aom = dir.join("skinned.aom");
+    let msg = run(&s(&["patch", m, patch_path.to_str().unwrap(), "-o", out_aom.to_str().unwrap()]))
+        .unwrap();
+    assert!(msg.contains("3 op(s) applied"), "unexpected patch msg: {msg}");
+
+    let params = run(&s(&["list", out_aom.to_str().unwrap(), "params"])).unwrap();
+    assert!(params.contains("ParamHairChain_1"));
+    assert!(params.contains("ParamHairChain_2"));
+    assert!(params.contains("ParamHairChain_3"));
+
+    // Export skinned model to moc3 and reload cleanly
+    let moc_dir = dir.join("moc3");
+    run(&s(&[
+        "export",
+        out_aom.to_str().unwrap(),
+        moc_dir.to_str().unwrap(),
+        "--format",
+        "moc3",
+        "--version",
+        "5.0",
+        "--name",
+        "skinned",
+    ]))
+    .unwrap();
+    let model3 = moc_dir.join("skinned.model3.json");
+    assert!(model3.is_file());
+    let info = run(&s(&["info", model3.to_str().unwrap()])).unwrap();
+    assert!(info.contains("params=4"), "expected 1 original + 3 skin params: {info}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn video_script_switches_part_opacities() {
+    let dir = temp_dir("video_parts");
+    let model = fixture_aom(&dir);
+    let m = model.to_str().unwrap();
+    let script = dir.join("parts_timeline.json");
+    std::fs::write(
+        &script,
+        r#"{
+          "duration": 0.2,
+          "fps": 10,
+          "keyframes": [
+            { "t": 0.0, "params": { "ParamAngleX": 0.0 }, "parts": { "PartHead": 1.0 } },
+            { "t": 0.1, "params": { "ParamAngleX": 10.0 }, "parts": { "PartHead": 0.0 } }
+          ]
+        }"#,
+    )
+    .unwrap();
+    let frames_dir = dir.join("frames");
+    run(&s(&[
+        "video",
+        m,
+        "--script",
+        script.to_str().unwrap(),
+        "--frames",
+        "-o",
+        frames_dir.to_str().unwrap(),
+        "-w",
+        "64",
+        "--cpu",
+    ]))
+    .unwrap();
+    let f1 = image::open(frames_dir.join("frame_00001.png")).unwrap().into_rgba8();
+    let f2 = image::open(frames_dir.join("frame_00002.png")).unwrap().into_rgba8();
+    let solid1 = f1.pixels().filter(|p| p[3] > 200).count();
+    let solid2 = f2.pixels().filter(|p| p[3] > 200).count();
+    assert!(
+        solid1 > solid2,
+        "expected PartHead opacity=0 on frame 2 to reduce solid pixels ({solid1} vs {solid2})"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

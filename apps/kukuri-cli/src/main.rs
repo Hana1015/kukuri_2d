@@ -105,6 +105,7 @@ Usage: kukuri rig <model> <action> ... [-o OUT.aom] [--json]
   add-keys <obj> <param> [--keys V1,V2,...]
   del-key <obj> <param> <value>
   subdivide <mesh> [--times 2]
+  skin <mesh> --path x0,y0;x1,y1;... [--range 35] [--prefix P] [--parent DEF]
   translate <obj> --dx X --dy Y [--param ID=VAL]...
   rotate <deformer> --deg DEG [--param ID=VAL]...
   scale <deformer> --factor S [--param ID=VAL]...
@@ -116,7 +117,7 @@ Usage: kukuri patch <model> <ops.json|-> [-o OUT.aom] [--json]
   Supported ops: create-part, delete-part, delete-mesh, move-part, rename,
   show, hide, set-opacity, set-order, spread-orders, set-masks, set-color,
   set-offscreen, create-param, delete-param, create-deformer, delete-deformer,
-  set-parent, add-keys, del-key, subdivide, translate, rotate, scale, deform-warp.";
+  set-parent, add-keys, del-key, subdivide, skin, translate, rotate, scale, deform-warp, set-physics.";
 
 const HELP_EXPORT: &str = "\
 Usage: kukuri export <model> <out> [options]
@@ -697,6 +698,10 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
     let mut py: Option<f32> = None;
     let mut bend_y: Option<f32> = None;
     let mut skew_x: Option<f32> = None;
+    let mut skin_path: Vec<[f32; 2]> = Vec::new();
+    let mut skin_range: Option<f32> = None;
+    let mut skin_prefix: Option<String> = None;
+    let mut skin_parent: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -750,6 +755,21 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
             "--py" => py = Some(parse_f32(next_val(args, &mut i, "--py")?, "py")?),
             "--bend-y" => bend_y = Some(parse_f32(next_val(args, &mut i, "--bend-y")?, "bend-y")?),
             "--skew-x" => skew_x = Some(parse_f32(next_val(args, &mut i, "--skew-x")?, "skew-x")?),
+            "--path" => {
+                for item in next_val(args, &mut i, "--path")?.split(';') {
+                    let t = item.trim();
+                    if t.is_empty() {
+                        continue;
+                    }
+                    let (xs, ys) = t
+                        .split_once(',')
+                        .ok_or_else(|| format!("expected x,y in --path, got '{t}'"))?;
+                    skin_path.push([parse_f32(xs.trim(), "x")?, parse_f32(ys.trim(), "y")?]);
+                }
+            }
+            "--range" => skin_range = Some(parse_f32(next_val(args, &mut i, "--range")?, "range")?),
+            "--prefix" => skin_prefix = Some(next_val(args, &mut i, "--prefix")?.to_string()),
+            "--parent" => skin_parent = Some(next_val(args, &mut i, "--parent")?.to_string()),
             "--param" | "-p" => {
                 let (k, v) = render::parse_param_pair(next_val(args, &mut i, "--param")?)?;
                 params.insert(k, v);
@@ -826,6 +846,13 @@ fn parse_rig_op(action: &str, args: &[String]) -> Result<(Op, Option<PathBuf>, b
         "subdivide" => Op::Subdivide {
             target: pos.first().cloned().ok_or("subdivide requires <mesh>")?,
             times: times.unwrap_or(2),
+        },
+        "skin" => Op::Skin {
+            target: pos.first().cloned().ok_or("skin requires <mesh>")?,
+            path: skin_path,
+            range: skin_range.unwrap_or(35.0),
+            param_prefix: skin_prefix,
+            parent: skin_parent,
         },
         "deform-warp" => Op::DeformWarp {
             target: pos.first().cloned().ok_or("deform-warp requires <warp>")?,

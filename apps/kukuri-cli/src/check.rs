@@ -119,6 +119,11 @@ pub fn run_check(doc: &Doc, opts: &CheckOpts) -> Result<CheckReport, String> {
     check_joint_continuity(doc, &mut puppet, &mut findings)?;
     check_anatomical_layer_order(doc, &mut puppet, &mut gpu, &textures, &groups, &mut findings)?;
 
+    // 3c. Motion quality gates: draw-order flicker, physics stability, and motion seam gaps
+    check_draw_order_stability(doc, &mut puppet, &mut findings);
+    check_physics_stability(doc, &mut findings);
+    check_motion_seam_gaps(doc, &mut puppet, &mut gpu, &textures, &mut findings)?;
+
     // 4. Optional single compact auto-cropped face alignment sheet
     let sheet_out = if let Some(sheet_path) = &opts.sheet {
         render_alignment_sheet(
@@ -1409,6 +1414,320 @@ fn check_anatomical_layer_order(
             });
         }
     }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 3c. Motion Quality Gates: Draw-Order Flicker, Physics Stability & Seam Gaps
+// ---------------------------------------------------------------------------
+
+fn check_draw_order_stability(doc: &Doc, puppet: &mut Puppet, out: &mut Vec<Finding>) {
+    let params = &doc.payload.model.parameters;
+    if params.is_empty() || doc.payload.model.art_meshes.len() < 2 {
+        return;
+    }
+    let mut active_params: Vec<usize> = Vec::new();
+    for id in ["ParamAngleX", "ParamAngleY", "ParamAngleZ", "ParamBodyAngleX", "ParamBodyAngleZ"] {
+        if let Some(pi) = doc.find_param(id)
+            && !active_params.contains(&pi)
+        {
+            active_params.push(pi);
+            if active_params.len() == 3 {
+                break;
+            }
+        }
+    }
+    if active_params.is_empty() {
+        for pi in 0..params.len().min(3) {
+            active_params.push(pi);
+        }
+    }
+
+    let n_meshes = doc.payload.model.art_meshes.len();
+    let mut prev_rank: Vec<Option<usize>> = vec![None; n_meshes];
+    let mut prev_dir: Vec<i8> = vec![0; n_meshes];
+    let mut reversals: Vec<u32> = vec![0; n_meshes];
+
+    let steps = 24usize;
+    for s in 0..steps {
+        doc.reset_params(puppet);
+        let u = (s as f32 + 0.37) / (steps as f32);
+        for (k, &pi) in active_params.iter().enumerate() {
+            if let Some(p) = params.get(pi) {
+                let phase = (u + (k as f32) * 0.13) % 1.0;
+                let v = p.min + (p.max - p.min) * (0.15 + 0.70 * phase);
+                puppet.set_value(pi, v);
+            }
+        }
+        puppet.update();
+        let mut cur_rank: Vec<Option<usize>> = vec![None; n_meshes];
+        for (rank, d) in puppet.drawables().enumerate() {
+            if d.opacity > 0.01
+                && let Some(slot) = cur_rank.get_mut(d.mesh)
+            {
+                *slot = Some(rank);
+            }
+        }
+        if s > 0 {
+            for mi in 0..n_meshes {
+                let pr = prev_rank.get(mi).copied().flatten();
+                let cr = cur_rank.get(mi).copied().flatten();
+                if let (Some(pr), Some(cr)) = (pr, cr)
+                    && pr != cr
+                {
+                    let dir = if cr > pr { 1i8 } else { -1i8 };
+                    if let Some(pd) = prev_dir.get_mut(mi) {
+                        if *pd != 0
+                            && *pd != dir
+                            && let Some(rv) = reversals.get_mut(mi)
+                        {
+                            *rv += 1;
+                        }
+                        *pd = dir;
+                    }
+                }
+            }
+        }
+        prev_rank = cur_rank;
+    }
+
+    let mut flagged = 0usize;
+    for (mi, &rev) in reversals.iter().enumerate() {
+        if rev >= 3 {
+            flagged += 1;
+            if flagged <= 5 {
+                out.push(Finding {
+                    severity: Severity::Error,
+                    code: "draw-order-flicker",
+                    target: doc.mesh_name(mi).to_string(),
+                    message: format!(
+                        "draw order oscillated ({rev} reversals across smooth sweep); check draw-order keyforms or float rounding"
+                    ),
+                });
+            }
+        }
+    }
+    doc.reset_params(puppet);
+    puppet.update();
+}
+
+fn check_physics_stability(doc: &Doc, out: &mut Vec<Finding>) {
+    let mut puppet = doc.puppet();
+    if !puppet.has_physics() {
+        return;
+    }
+    let params = &doc.payload.model.parameters;
+    let n_params = params.len();
+    if n_params == 0 {
+        return;
+    }
+    let input_params: Vec<usize> = ["ParamAngleX", "ParamAngleZ", "ParamBodyAngleX"]
+        .iter()
+        .filter_map(|id| doc.find_param(id))
+        .collect();
+
+    let mut prev_vals: Vec<f32> = vec![0.0; n_params];
+    let mut prev_delta: Vec<f32> = vec![0.0; n_params];
+    let mut nyquist_flips: Vec<u32> = vec![0; n_params];
+    let mut nan_param: Option<usize> = None;
+
+    let dt = 1.0 / 60.0;
+    for step in 0..90usize {
+        doc.reset_params(&mut puppet);
+        let t = step as f32 * dt;
+        let env = if t < 0.5 { (t / 0.5 * std::f32::consts::PI).sin() } else { 0.0 };
+        for &pi in &input_params {
+            if let Some(p) = params.get(pi) {
+                let mid = (p.min + p.max) * 0.5;
+                let half = (p.max - p.min) * 0.5;
+                puppet.set_value(pi, mid + half * 0.8 * env);
+            }
+        }
+        puppet.step_physics(dt);
+        for (pi, p) in params.iter().enumerate() {
+            let v = puppet.value(pi);
+            if !v.is_finite() {
+                nan_param = Some(pi);
+                break;
+            }
+            if step > 0 {
+                let prev = prev_vals.get(pi).copied().unwrap_or(0.0);
+                let d = v - prev;
+                let span = (p.max - p.min).abs().max(1e-4);
+                let pd = prev_delta.get(pi).copied().unwrap_or(0.0);
+                if step > 1
+                    && (d * pd) < 0.0
+                    && d.abs() >= span * 0.25
+                    && let Some(fl) = nyquist_flips.get_mut(pi)
+                {
+                    *fl += 1;
+                }
+                if let Some(slot) = prev_delta.get_mut(pi) {
+                    *slot = d;
+                }
+            }
+            if let Some(slot) = prev_vals.get_mut(pi) {
+                *slot = v;
+            }
+        }
+        if nan_param.is_some() {
+            break;
+        }
+    }
+
+    if let Some(pi) = nan_param {
+        out.push(Finding {
+            severity: Severity::Error,
+            code: "physics-stability",
+            target: params.get(pi).map(|p| p.id.clone()).unwrap_or_else(|| format!("param#{pi}")),
+            message: "physics simulation produced non-finite (NaN/inf) parameter value".into(),
+        });
+        return;
+    }
+
+    for (pi, &flips) in nyquist_flips.iter().enumerate() {
+        if flips >= 12 {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "physics-stability",
+                target: params.get(pi).map(|p| p.id.clone()).unwrap_or_else(|| format!("param#{pi}")),
+                message: format!(
+                    "physics output oscillated violently ({flips} Nyquist reversals); reduce mobility/acceleration/scale"
+                ),
+            });
+        }
+    }
+}
+
+fn check_motion_seam_gaps(
+    doc: &Doc,
+    puppet: &mut Puppet,
+    gpu: &mut Option<GpuOffscreen>,
+    textures: &[TexData],
+    out: &mut Vec<Finding>,
+) -> Result<(), String> {
+    let mut core_set = HashSet::new();
+    for (mi, _) in doc.payload.model.art_meshes.iter().enumerate() {
+        let name = doc.mesh_name(mi).to_ascii_lowercase();
+        let is_core = (name.contains("face_base")
+            || name.contains("facebase")
+            || name == "face"
+            || name.contains("neck")
+            || name.contains("torso")
+            || name.contains("kimono")
+            || name.contains("obi")
+            || name.contains("body"))
+            && !name.contains("hair")
+            && !name.contains("arm")
+            && !name.contains("hand")
+            && !name.contains("sleeve")
+            && !name.contains("ribbon")
+            && !name.contains("eye")
+            && !name.contains("mouth")
+            && !name.contains("shadow")
+            && !name.contains("blush")
+            && !name.contains("ear");
+        if is_core {
+            core_set.insert(mi);
+        }
+    }
+    if core_set.len() < 2 {
+        return Ok(());
+    }
+
+    let core_list: Vec<usize> = core_set.iter().copied().collect();
+    doc.reset_params(puppet);
+    puppet.update();
+    let Some(rect) = mesh_canvas_bbox(puppet, &core_list) else {
+        return Ok(());
+    };
+    let count_enclosed_holes = |rgba: &[u8], w: u32, h: u32| -> usize {
+        let (wu, hu) = (w as usize, h as usize);
+        let total = wu * hu;
+        let solid: Vec<bool> =
+            (0..total).map(|i| rgba.get(i * 4 + 3).copied().unwrap_or(0) >= 64).collect();
+        let mut exterior = vec![false; total];
+        let mut stack = Vec::with_capacity(wu * 2 + hu * 2);
+        let try_seed = |idx: usize, ext: &mut [bool], st: &mut Vec<usize>| {
+            if !solid.get(idx).copied().unwrap_or(true)
+                && let Some(e) = ext.get_mut(idx)
+                && !*e
+            {
+                *e = true;
+                st.push(idx);
+            }
+        };
+        for x in 0..wu {
+            for y in [0, hu.saturating_sub(1)] {
+                try_seed(y * wu + x, &mut exterior, &mut stack);
+            }
+        }
+        for y in 0..hu {
+            for x in [0, wu.saturating_sub(1)] {
+                try_seed(y * wu + x, &mut exterior, &mut stack);
+            }
+        }
+        while let Some(idx) = stack.pop() {
+            let x = idx % wu;
+            let y = idx / wu;
+            for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)]
+            {
+                if nx < wu && ny < hu {
+                    try_seed(ny * wu + nx, &mut exterior, &mut stack);
+                }
+            }
+        }
+        solid.iter().zip(exterior.iter()).filter(|&(&s, &e)| !s && !e).count()
+    };
+
+    let (w0, h0, rest_rgba) = draw_frame(gpu, puppet, textures, 220, rect, Some(&core_set), 1)?;
+    let rest_holes = count_enclosed_holes(&rest_rgba, w0, h0);
+
+    let has = |id: &str| doc.find_param(id).is_some();
+    let mut poses: Vec<(&str, String)> = Vec::new();
+    if has("ParamAngleX") || has("ParamAngleZ") {
+        let mut left = Vec::new();
+        let mut right = Vec::new();
+        if has("ParamAngleX") {
+            left.push("ParamAngleX=-28");
+            right.push("ParamAngleX=28");
+        }
+        if has("ParamAngleZ") {
+            left.push("ParamAngleZ=-20");
+            right.push("ParamAngleZ=20");
+        }
+        if has("ParamBodyAngleZ") {
+            left.push("ParamBodyAngleZ=-8");
+            right.push("ParamBodyAngleZ=8");
+        }
+        poses.push(("motion-left", left.join(",")));
+        poses.push(("motion-right", right.join(",")));
+    }
+    if has("ParamAngleY") {
+        poses.push(("motion-up", "ParamAngleY=25".into()));
+        poses.push(("motion-down", "ParamAngleY=-25".into()));
+    }
+
+    for (label, spec) in &poses {
+        doc.reset_params(puppet);
+        apply_pose_spec(doc, puppet, spec)?;
+        puppet.update();
+        let (wm, hm, rgba) = draw_frame(gpu, puppet, textures, 220, rect, Some(&core_set), 1)?;
+        let holes = count_enclosed_holes(&rgba, wm, hm);
+        if holes >= rest_holes.saturating_add(24) && holes >= rest_holes.saturating_mul(2).max(24) {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "motion-seam-gap",
+                target: (*label).into(),
+                message: format!(
+                    "core body silhouette opened an interior transparent seam gap during `{spec}` ({holes} hole px vs {rest_holes} at rest)"
+                ),
+            });
+            break;
+        }
+    }
+    doc.reset_params(puppet);
+    puppet.update();
     Ok(())
 }
 

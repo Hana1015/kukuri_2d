@@ -17,11 +17,21 @@ kukuri check model_rigged.aom --strict --sheet face_verify.png
 - `eye-upper-leak` / `eye-lower-leak` / `eye-line-gap` & `mouth-*`: sclera/cavity protruding past or detaching from `UpperLash`/`LowerLash`/`MouthUpperLip`/`MouthLowerLip` across intermediate blink/speech steps (`0.25`, `0.5`, `0.75`, `1.0`)
 - `joint-detach`: coupled anatomical meshes (`neck-face`, `neck-torso`, `torso-obi`, `obi-skirt`, `side-hair-R/L`) separating into a visible gap at extreme head/body/hair poses
 - `layer-order`: inverted anatomical z-order (e.g., `neck` painting an extended under-collar apron on top of opaque `torso`, `neck`/`ear`/`hair_back` drawn in front of `face_base`, or `sclera` drawn in front of `eyelash_upper`)
+- `draw-order-flicker`: multi-parameter draw-order bucket oscillation across smooth fractional sweeps
+- `physics-stability`: non-finite values or violent Nyquist oscillation in `.physics3.json` pendulums
+- `motion-seam-gap`: interior transparent seam tears opening in core body/neck/head silhouette during extreme motion
 - `low-subdiv`: unsubdivided quad meshes (`< 9` vertices) inside curved Warp deformers
 - `missing-clip`: unclipped `Iris*` / `Eye*Highlight*` / `MouthTongue` meshes
 - `nan-deformer` / `no-physics`: broken coordinates or hair/wisteria/sleeve sway parameters without `.physics3.json`
 
 Only inspect the single auto-cropped `--sheet` PNG once `kukuri check --strict` returns `PASS`.
+
+## 1b. Integrated Production Pipeline (`kukuri-pipe`)
+
+Use `uv run --project pipeline kukuri-pipe` (documented in `skills/kukuri-live2d/SKILL.md`) for the 2 standard input routes:
+- **Route A (PSD / layer dir)**: `kukuri-pipe audit-layers <src>` → `kukuri-pipe build <src> -o <out> --name <stem>`
+- **Route B (Single PNG → VTracer SVG)**: `kukuri-pipe vector-init <png> -o <work>` → inspect `compare_vector_vs_ref.png` → `kukuri-pipe vector-build <work>` → `kukuri-pipe build <work>/layers_png -o <out> --name <stem>`
+- For long hair/ribbons/sleeves, prefer real Cubism skinning (`{"op": "skin", ...}` in `kukuri patch`) wired to damped multi-vertex `.physics3.json` chains.
 
 ## 2. Exact Shared-Curve Eye & Mouth Rigging (Prevent Line Mismatch)
 

@@ -88,6 +88,8 @@ pub struct ScriptKey {
     #[serde(default)]
     pub params: BTreeMap<String, f32>,
     #[serde(default)]
+    pub parts: BTreeMap<String, f32>,
+    #[serde(default)]
     pub expr: Option<String>,
     #[serde(default)]
     pub camera: Option<CameraKey>,
@@ -175,7 +177,12 @@ impl Default for CamState {
 
 enum Timeline {
     Anim(Animation),
-    Keys { keys: Vec<(f32, Vec<f32>)>, cam_keys: Vec<(f32, CamState)>, interp: InterpMode },
+    Keys {
+        keys: Vec<(f32, Vec<f32>)>,
+        part_keys: Vec<(f32, Vec<(usize, f32)>)>,
+        cam_keys: Vec<(f32, CamState)>,
+        interp: InterpMode,
+    },
     Showcase,
 }
 
@@ -372,6 +379,7 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
             }
             let interp = InterpMode::parse(&script.interp);
             let mut keys: Vec<(f32, Vec<f32>)> = Vec::with_capacity(script.keyframes.len());
+            let mut part_keys: Vec<(f32, Vec<(usize, f32)>)> = Vec::new();
             let mut cam_keys: Vec<(f32, CamState)> = Vec::new();
             let mut last_cam = CamState::default();
             let mut scratch = doc.puppet();
@@ -393,6 +401,14 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
                 let snap: Vec<f32> =
                     (0..doc.payload.model.parameters.len()).map(|i| scratch.value(i)).collect();
                 keys.push((kf.t, snap));
+                if !kf.parts.is_empty() {
+                    let mut p_entries = Vec::with_capacity(kf.parts.len());
+                    for (pid, &op) in &kf.parts {
+                        let pi = doc.find_part(pid).ok_or_else(|| format!("no part '{pid}'"))?;
+                        p_entries.push((pi, op.clamp(0.0, 1.0)));
+                    }
+                    part_keys.push((kf.t, p_entries));
+                }
                 if let Some(ck) = kf.camera {
                     let next_cam = CamState {
                         zoom: ck.zoom.unwrap_or(last_cam.zoom).clamp(0.25, 16.0),
@@ -404,11 +420,12 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
                 }
             }
             keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+            part_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
             cam_keys.sort_by(|a, b| a.0.total_cmp(&b.0));
             let max_t = keys.last().map_or(3.0, |(t, _)| *t).max(0.1);
             let dur = script.duration.unwrap_or(max_t);
             let fps = script.fps.unwrap_or(30);
-            Ok((Timeline::Keys { keys, cam_keys, interp }, dur, fps))
+            Ok((Timeline::Keys { keys, part_keys, cam_keys, interp }, dur, fps))
         }
         MotionSource::Poses(specs) => {
             if specs.is_empty() {
@@ -430,7 +447,16 @@ fn build_timeline(doc: &Doc, opts: &VideoOpts) -> Result<(Timeline, f32, u32), S
                 let t = dur * (idx as f32 / denom);
                 keys.push((t, snap));
             }
-            Ok((Timeline::Keys { keys, cam_keys: Vec::new(), interp: InterpMode::Smooth }, dur, 30))
+            Ok((
+                Timeline::Keys {
+                    keys,
+                    part_keys: Vec::new(),
+                    cam_keys: Vec::new(),
+                    interp: InterpMode::Smooth,
+                },
+                dur,
+                30,
+            ))
         }
     }
 }
@@ -469,8 +495,17 @@ fn apply_frame_state(
                 }
             }
         }
-        Timeline::Keys { keys, interp, .. } => {
+        Timeline::Keys { keys, part_keys, interp, .. } => {
             sample_key_table(puppet, keys, t, *interp);
+            if !part_keys.is_empty() {
+                let idx = part_keys.partition_point(|(kt, _)| *kt <= t);
+                let active = if idx == 0 { part_keys.first() } else { part_keys.get(idx - 1) };
+                if let Some((_, entries)) = active {
+                    for &(pi, op) in entries {
+                        puppet.set_part_opacity(pi, op);
+                    }
+                }
+            }
         }
         Timeline::Showcase => {
             apply_showcase_pose(doc, puppet, t, duration);
