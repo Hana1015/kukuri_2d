@@ -26,12 +26,12 @@ kukuri check model_rigged.aom --strict --sheet face_verify.png
 
 Only inspect the single auto-cropped `--sheet` PNG once `kukuri check --strict` returns `PASS`.
 
-## 1b. Integrated Production Pipeline (`kukuri-pipe`)
+## 1b. Integrated Production Pipeline (`kukuri-pipe`) — Mandatory AI Split & Rigging
 
-Use `uv run --project pipeline kukuri-pipe` (documented in `skills/kukuri-live2d/SKILL.md`) for the 2 standard input routes:
-- **Route A (PSD / layer dir)**: `kukuri-pipe audit-layers <src>` → `kukuri-pipe build <src> -o <out> --name <stem>`
-- **Route B (Single PNG → VTracer SVG)**: `kukuri-pipe vector-init <png> -o <work>` → inspect `compare_vector_vs_ref.png` → `kukuri-pipe vector-build <work>` → `kukuri-pipe build <work>/layers_png -o <out> --name <stem>`
-- For long hair/ribbons/sleeves, prefer real Cubism skinning (`{"op": "skin", ...}` in `kukuri patch`) wired to damped multi-vertex `.physics3.json` chains.
+Use `uv run --project pipeline kukuri-pipe` (documented in `skills/kukuri-live2d/SKILL.md`) for the 2 input routes. **In BOTH routes, AI-driven semantic layer inspection/splitting, character-tailored rigging, and motion-video defect fixing are mandatory** (never ship blind heuristic auto-splits or unreviewed auto-rigs):
+- **Route A (PSD)**: `kukuri-pipe audit-layers <psd>` → AI inspects & fixes layer splits/groupings/z-order/inpainting → AI authors/verifies character-specific rig & physics → `kukuri check --strict` → motion-video inspection & fix loop.
+- **Route B (Single PNG → VTracer SVG)**: `kukuri-pipe vector-init <png> -o <work>` → inspect `compare_vector_vs_ref.png` → AI semantically splits vector layers + inpaints clean under-layers → AI authors character-specific rig & physics → `kukuri check --strict` → motion-video inspection & fix loop.
+- For long hair/ribbons/sleeves, use real Cubism skinning (`{"op": "skin", ...}` in `kukuri patch`) or C1-continuous warps with roots locked to the matching 2.5D head parallax warp, wired to damped `.physics3.json` chains.
 
 ## 2. Exact Shared-Curve Eye & Mouth Rigging (Prevent Line Mismatch)
 
