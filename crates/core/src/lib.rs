@@ -2018,7 +2018,10 @@ impl Puppet {
                     )
                 };
                 let order = if on { order } else { group.min_order as f32 };
-                let rel = ((order as i32).saturating_sub(group.min_order))
+                // Round rather than truncate: multi-parameter f32 blends of an
+                // integer draw order (e.g. 750.0) can land on 749.99994 and
+                // otherwise flicker between bucket N-1 and bucket N every frame.
+                let rel = ((order.round() as i32).saturating_sub(group.min_order))
                     .clamp(0, level as i32 - 1) as usize;
                 if let Some(d) = self.dog_order.get_mut(j) {
                     *d = order;
@@ -2932,6 +2935,60 @@ mod tests {
             cached.set_mesh_visible(0, on);
             full.set_mesh_visible(0, on);
             check(&mut cached, &mut full);
+        }
+    }
+
+    #[test]
+    fn grouped_draw_order_rounds_blended_floats_without_flickering() {
+        let mut model = one_param_model();
+        // Add two more parameters so mesh 1 blends 750.0 across 3 parameters,
+        // where f32 weight sums can yield 749.99994 instead of 750.0.
+        for id in ["ParamY", "ParamZ"] {
+            model.parameters.push(Parameter {
+                id: id.into(),
+                min: -30.0,
+                max: 30.0,
+                default: 0.0,
+                repeat: false,
+                decimals: 3,
+                blend_shape: false,
+            });
+        }
+        model.parameters[0].min = -30.0;
+        model.parameters[0].max = 30.0;
+        model.parameters[0].default = 0.0;
+
+        // Mesh 0: constant 750.0 on 1 param (always exact 750.0)
+        model.art_meshes[0].draw_orders = vec![750.0; 3];
+        model.art_meshes[0].opacities = vec![1.0; 3];
+        model.art_meshes[0].positions = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0].repeat(3);
+        model.art_meshes[0].binding.axes =
+            vec![BindingAxis { parameter: 0, keys: vec![-30.0, 0.0, 30.0] }];
+
+        // Mesh 1: constant 750.0 on 3 params (27 keyforms) — higher index must
+        // stay after mesh 0 for every fractional parameter tuple.
+        let mut m1 = model.art_meshes[0].clone();
+        m1.id = "Mesh1".into();
+        m1.draw_orders = vec![750.0; 27];
+        m1.opacities = vec![1.0; 27];
+        m1.positions = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0].repeat(27);
+        m1.binding.axes = vec![
+            BindingAxis { parameter: 0, keys: vec![-30.0, 0.0, 30.0] },
+            BindingAxis { parameter: 1, keys: vec![-30.0, 0.0, 30.0] },
+            BindingAxis { parameter: 2, keys: vec![-30.0, 0.0, 30.0] },
+        ];
+        model.art_meshes.push(m1);
+        model.draw_groups = draworder::synthesize(&model);
+
+        let mut p = Puppet::new(model);
+        for step in 0..60 {
+            let t = step as f32 / 59.0;
+            p.set_value(0, -17.3 + t * 34.6);
+            p.set_value(1, -11.7 + t * 23.4);
+            p.set_value(2, -19.1 + t * 38.2);
+            p.update();
+            let order: Vec<usize> = p.drawables().map(|d| d.mesh).collect();
+            assert_eq!(order, vec![0, 1], "draw order flipped on step {step}");
         }
     }
 }

@@ -1789,8 +1789,9 @@ pub fn create_art_path(
             child_group: None,
         });
         root.total += 1;
-        root.min_order = root.min_order.min(order as i32);
-        root.max_order = root.max_order.max(order as i32);
+        let ord = order.round() as i32;
+        root.min_order = root.min_order.min(ord);
+        root.max_order = root.max_order.max(ord);
     }
     path.mesh = id;
     model.art_paths.push(path);
