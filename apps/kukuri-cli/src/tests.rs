@@ -1100,3 +1100,91 @@ fn video_script_switches_part_opacities() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_detects_black_sky_leak_and_neck_chin_ghost() {
+    let dir = temp_dir("check_hygiene");
+    // Build a 64x64 atlas:
+    // - Left half (x=0..32): light pastel pink hair (#F5CFC8) with a pure-black (#000000) sky-leak bar at top!
+    // - Right half (x=32..64): warm peach neck skin (#F2CEC2) with a dark horizontal chin line across upper-mid!
+    let mut img = image::RgbaImage::new(64, 64);
+    for y in 0..64 {
+        for x in 0..64 {
+            let px = if x < 32 {
+                if y < 8 { [0, 0, 0, 255] } else { [245, 207, 200, 255] }
+            } else if (16..=19).contains(&y) && (36..60).contains(&x) {
+                [65, 40, 40, 255]
+            } else {
+                [242, 206, 194, 255]
+            };
+            img.put_pixel(x, y, image::Rgba(px));
+        }
+    }
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+
+    let mut model = Model {
+        canvas: Canvas {
+            width: 120.0,
+            height: 120.0,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            pixels_per_unit: 1.0,
+        },
+        ..Model::default()
+    };
+    model.parts.push(Part {
+        id: "PartAll".into(),
+        parent_part: None,
+        visible: true,
+        enabled: true,
+        binding: Binding::default(),
+        draw_orders: vec![100.0],
+        offscreen: None,
+        blend_shapes: Vec::new(),
+    });
+    model.art_meshes.push(quad_mesh(
+        "BackHairMid",
+        Some(0),
+        [10.0, 10.0, 70.0, 90.0],
+        [0.02, 0.02, 0.48, 0.98],
+        100.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "Neck",
+        Some(0),
+        [35.0, 50.0, 85.0, 110.0],
+        [0.52, 0.02, 0.98, 0.98],
+        150.0,
+    ));
+    model.art_meshes.push(quad_mesh(
+        "FaceBase",
+        Some(0),
+        [25.0, 10.0, 95.0, 70.0],
+        [0.52, 0.55, 0.98, 0.98],
+        200.0,
+    ));
+
+    let payload = AomPayload {
+        meta: Meta { name: "HygieneBug".into(), tool: "test".into(), ..Meta::default() },
+        model,
+        textures: vec![serde_bytes::ByteBuf::from(buf.into_inner())],
+        display: Some(DisplayInfo {
+            part_names: vec!["All".into()],
+            mesh_names: vec!["BackHairMid".into(), "Neck".into(), "FaceBase".into()],
+            ..DisplayInfo::default()
+        }),
+        ..AomPayload::default()
+    };
+    let path = dir.join("hygiene_bug.aom");
+    std::fs::write(&path, ayatsuri_format::write(&payload).unwrap()).unwrap();
+
+    let out = run(&s(&["check", path.to_str().unwrap(), "--cpu", "--json"])).unwrap_err();
+    let j: Value = serde_json::from_str(&out).unwrap();
+    let codes: Vec<&str> =
+        j["findings"].as_array().unwrap().iter().filter_map(|f| f["code"].as_str()).collect();
+    assert!(codes.contains(&"black-sky-leak"), "expected black-sky-leak, got {codes:?}");
+    assert!(codes.contains(&"neck-chin-ghost"), "expected neck-chin-ghost, got {codes:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

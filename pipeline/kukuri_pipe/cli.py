@@ -7,8 +7,11 @@ import json
 import sys
 from pathlib import Path
 
+from .qa import generate_qa_sheets
 from .repair import build_with_self_repair
 from .showcase import render_showcase_and_exports
+from .svg_split import split_svg_cli
+from .underlayers import prepare_ai_underlayer
 from .vectorize import audit_layers, vector_build, vector_init
 
 
@@ -32,6 +35,19 @@ def main(argv: list[str] | None = None) -> int:
     vb = sub.add_parser("vector-build", help="Rasterize layers_svg/*.svg -> layers_png/*.png and measure fidelity vs ref PNG")
     vb.add_argument("work_dir", type=Path)
     vb.add_argument("--ref", type=Path, default=None)
+
+    ss = sub.add_parser("svg-split", help="Classify VTracer SVG <path> elements directly into per-layer SVGs + PNGs (zero raster threshold slicing)")
+    ss.add_argument("svg", type=Path)
+    ss.add_argument("-o", "--out", type=Path, required=True)
+    ss.add_argument("--spec", type=Path, default=None, help="AI-authored layer split spec JSON")
+    ss.add_argument("--ref", type=Path, default=None, help="Optional reference PNG for silhouette alpha noise filtering")
+
+    au_l = sub.add_parser("align-underlayer", help="Cut out white bg, sub-pixel ECC-align AI-generated occluded under-layer to reference PNG, and optionally vectorize")
+    au_l.add_argument("ai_img", type=Path)
+    au_l.add_argument("--ref", type=Path, required=True)
+    au_l.add_argument("-o", "--out", type=Path, required=True)
+    au_l.add_argument("--region", default="full", choices=("full", "body", "face", "backhair", "fronthair"))
+    au_l.add_argument("--svg-out", type=Path, default=None)
 
     # Both routes: Pre-rig layer audit
     au = sub.add_parser("audit-layers", help="Audit PSD or PNG layer directory for missing slots and anatomical overlaps")
@@ -60,6 +76,13 @@ def main(argv: list[str] | None = None) -> int:
     sc.add_argument("--fps", type=int, default=60)
     sc.add_argument("--no-gif", action="store_true")
     sc.add_argument("--no-export", action="store_true")
+
+    # Zoomed visual QA sheets + video stability audit
+    qa = sub.add_parser("qa-sheets", help="Render zoomed chin/neck, hair/twintail, hand/body, and 24-frame video QA sheets")
+    qa.add_argument("model", type=Path)
+    qa.add_argument("-o", "--out", type=Path, required=True)
+    qa.add_argument("--mp4", type=Path, default=None)
+    qa.add_argument("--kukuri", type=Path, default=None)
 
     args = p.parse_args(argv)
 
@@ -90,6 +113,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "vector-build":
         rep = vector_build(args.work_dir, ref_png=args.ref)
+        print(json.dumps(rep, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "svg-split":
+        rep = split_svg_cli(args.svg, args.out, spec_json=args.spec, ref_png=args.ref)
+        print(json.dumps(rep, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "align-underlayer":
+        rep = prepare_ai_underlayer(args.ai_img, args.ref, args.out, region=args.region, vectorize_svg=args.svg_out)
         print(json.dumps(rep, ensure_ascii=False))
         return 0
 
@@ -136,6 +169,11 @@ def main(argv: list[str] | None = None) -> int:
             render_gif=not args.no_gif,
             export_vts=not args.no_export,
         )
+        print(json.dumps(out, ensure_ascii=False))
+        return 0
+
+    if args.cmd == "qa-sheets":
+        out = generate_qa_sheets(args.model, args.out, mp4_path=args.mp4, kukuri_bin=args.kukuri)
         print(json.dumps(out, ensure_ascii=False))
         return 0
 

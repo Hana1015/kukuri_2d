@@ -10,6 +10,8 @@
 //!   `eye-line-gap`, `mouth-upper-leak`, `mouth-lower-leak`, `mouth-line-gap`)
 //! - Anatomical seam / joint detachment at extreme head/body/hair poses (`joint-detach`)
 //! - Inverted anatomical z-order such as `neck` painting over opaque collar/torso (`layer-order`)
+//! - Pure-black `#000000` opaque sky leaks on light layers (`black-sky-leak`)
+//! - Baked dark chin-outline ghosts on upper `Neck` mesh (`neck-chin-ghost`)
 //! - Unsubdivided quad meshes inside curved Warp deformers (`low-subdiv`)
 //! - Unclipped iris/pupil/highlight/tongue meshes (`missing-clip`)
 //! - Non-finite deformer coordinates (`nan-deformer`) and missing hair physics (`no-physics`)
@@ -123,6 +125,10 @@ pub fn run_check(doc: &Doc, opts: &CheckOpts) -> Result<CheckReport, String> {
     check_draw_order_stability(doc, &mut puppet, &mut findings);
     check_physics_stability(doc, &mut findings);
     check_motion_seam_gaps(doc, &mut puppet, &mut gpu, &textures, &mut findings)?;
+
+    // 3d. Layer hygiene gates: pure-black sky alpha leaks & baked chin outlines on Neck
+    check_black_sky_leaks(doc, &mut puppet, &mut gpu, &textures, &mut findings)?;
+    check_neck_chin_ghost(doc, &mut puppet, &mut gpu, &textures, &mut findings)?;
 
     // 4. Optional single compact auto-cropped face alignment sheet
     let sheet_out = if let Some(sheet_path) = &opts.sheet {
@@ -1728,6 +1734,206 @@ fn check_motion_seam_gaps(
     }
     doc.reset_params(puppet);
     puppet.update();
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// 3d. Layer Hygiene Gates: Pure-Black Sky Leaks & Baked Neck Chin Ghosts
+// ---------------------------------------------------------------------------
+
+/// Detect unintended pure-black (`#000000`) opaque pixel blobs/bars leaked onto light-colored
+/// hair, skin, ribbon, or garment layers (typically caused by dilating alpha or running
+/// `binary_fill_holes` across transparent sky pixels whose RGB is `(0, 0, 0)`).
+fn check_black_sky_leaks(
+    doc: &Doc,
+    puppet: &mut Puppet,
+    gpu: &mut Option<GpuOffscreen>,
+    textures: &[TexData],
+    out: &mut Vec<Finding>,
+) -> Result<(), String> {
+    doc.reset_params(puppet);
+    puppet.update();
+    let n_meshes = doc.payload.model.art_meshes.len();
+    for mi in 0..n_meshes {
+        let name = doc.mesh_name(mi);
+        let low = name.to_ascii_lowercase();
+        // Skip eyes, brows, lashes, outlines, shadows, and tiny accents
+        if is_eye_or_mouth_contour(&low)
+            || low.contains("iris")
+            || low.contains("pupil")
+            || low.contains("brow")
+            || low.contains("nose")
+            || low.contains("line")
+            || low.contains("shadow")
+            || low.contains("highlight")
+        {
+            continue;
+        }
+        let Some(rect) = mesh_canvas_bbox(puppet, &[mi]) else { continue };
+        if rect.w.max(rect.h) < 36.0 {
+            continue;
+        }
+        let mut keep = HashSet::with_capacity(1);
+        keep.insert(mi);
+        let (w, h, rgba) = draw_frame(gpu, puppet, textures, 140, rect, Some(&keep), 1)?;
+        let total = (w as usize) * (h as usize);
+        let mut lumas: Vec<u8> = Vec::new();
+        let mut pure_black = 0usize;
+        for idx in 0..total {
+            let off = idx * 4;
+            let Some(px) = rgba.get(off..off + 4) else { continue };
+            let a = px.get(3).copied().unwrap_or(0);
+            if a < 200 {
+                continue;
+            }
+            let r = px.first().copied().unwrap_or(0);
+            let g = px.get(1).copied().unwrap_or(0);
+            let b = px.get(2).copied().unwrap_or(0);
+            let l = ((u16::from(r) * 77 + u16::from(g) * 150 + u16::from(b) * 29) >> 8) as u8;
+            lumas.push(l);
+            if r <= 6 && g <= 6 && b <= 6 {
+                pure_black += 1;
+            }
+        }
+        if lumas.len() < 80 || pure_black < 18 {
+            continue;
+        }
+        lumas.sort_unstable();
+        let median_luma = lumas.get(lumas.len() / 2).copied().unwrap_or(0);
+        // Only flag layers whose bulk color is light/pastel (median >= 120) so genuine black-haired models pass cleanly
+        if median_luma >= 120 {
+            out.push(Finding {
+                severity: Severity::Error,
+                code: "black-sky-leak",
+                target: name.to_string(),
+                message: format!(
+                    "light layer (median luma {median_luma}) contains {pure_black} opaque pure-black (#000000) pixels (likely alpha dilation or binary_fill_holes over transparent sky)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Detect dark horizontal/V-shaped chin outlines baked onto the upper half of an isolated `Neck`
+/// mesh (becomes an unsightly double-chin outline whenever the head tilts or looks up).
+fn check_neck_chin_ghost(
+    doc: &Doc,
+    puppet: &mut Puppet,
+    gpu: &mut Option<GpuOffscreen>,
+    textures: &[TexData],
+    out: &mut Vec<Finding>,
+) -> Result<(), String> {
+    let find_first = |pred: &dyn Fn(&str) -> bool| find_mesh_by_pred(doc, pred);
+    let Some(neck) = find_first(&|s| s == "neck" || s.ends_with("_neck") || s == "meshneck") else {
+        return Ok(());
+    };
+    let Some(_face) =
+        find_first(&|s| s.contains("face_base") || s == "facebase" || s == "meshface")
+    else {
+        return Ok(());
+    };
+
+    doc.reset_params(puppet);
+    puppet.update();
+    let Some(rect) = mesh_canvas_bbox(puppet, &[neck]) else {
+        return Ok(());
+    };
+    let mut keep = HashSet::with_capacity(1);
+    keep.insert(neck);
+    let (w, h, mut rgba) = draw_frame(gpu, puppet, textures, 120, rect, Some(&keep), 1)?;
+    let (wu, hu) = (w as usize, h as usize);
+    if wu < 16 || hu < 16 {
+        return Ok(());
+    }
+
+    // Find tight pixel bounds of opaque neck pixels
+    let (mut x0, mut y0, mut x1, mut y1) = (wu, hu, 0usize, 0usize);
+    for y in 0..hu {
+        for x in 0..wu {
+            let a = rgba.get((y * wu + x) * 4 + 3).copied().unwrap_or(0);
+            if a >= 180 {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
+            }
+        }
+    }
+    if x1 <= x0 + 8 || y1 <= y0 + 12 {
+        return Ok(());
+    }
+    apply_bg(&mut rgba, Bg::Color([255, 255, 255, 255]));
+
+    let nw = x1 - x0;
+    let nh = y1 - y0;
+    let cx0 = x0 + nw / 4;
+    let cx1 = x1.saturating_sub(nw / 4);
+    if cx1 <= cx0 + 4 {
+        return Ok(());
+    }
+
+    let luma_at = |x: usize, y: usize| -> Option<f32> {
+        let off = (y * wu + x) * 4;
+        let px = rgba.get(off..off + 4)?;
+        let r = f32::from(px.first().copied().unwrap_or(255));
+        let g = f32::from(px.get(1).copied().unwrap_or(255));
+        let b = f32::from(px.get(2).copied().unwrap_or(255));
+        Some(0.299 * r + 0.587 * g + 0.114 * b)
+    };
+
+    // Baseline skin luminance from central lower-mid neck (`55%..85%` height)
+    let mut base_lumas = Vec::new();
+    let by0 = y0 + (nh * 55) / 100;
+    let by1 = y0 + (nh * 85) / 100;
+    for y in by0..by1.min(hu) {
+        for x in cx0..cx1 {
+            if let Some(l) = luma_at(x, y) {
+                base_lumas.push(l);
+            }
+        }
+    }
+    if base_lumas.len() < 16 {
+        return Ok(());
+    }
+    base_lumas.sort_by(f32::total_cmp);
+    let skin_ref = base_lumas.get(base_lumas.len() / 2).copied().unwrap_or(220.0);
+    if skin_ref < 140.0 {
+        return Ok(());
+    }
+
+    // Scan upper central neck (`8%..48%` height) for a sharp dark chin-outline band
+    // (drop >= 62 luma across >= 35% of central neck width — far darker than soft ~15-30 luma chin shadows)
+    let uy0 = y0 + (nh * 8) / 100;
+    let uy1 = y0 + (nh * 48) / 100;
+    let span = (cx1 - cx0) as f32;
+    let mut worst_ratio = 0.0f32;
+    for y in uy0..uy1.min(hu) {
+        let mut dark_cols = 0usize;
+        for x in cx0..cx1 {
+            if let Some(l) = luma_at(x, y)
+                && (skin_ref - l) >= 62.0
+            {
+                dark_cols += 1;
+            }
+        }
+        let ratio = (dark_cols as f32) / span;
+        if ratio > worst_ratio {
+            worst_ratio = ratio;
+        }
+    }
+    if worst_ratio >= 0.35 {
+        out.push(Finding {
+            severity: Severity::Error,
+            code: "neck-chin-ghost",
+            target: doc.mesh_name(neck).to_string(),
+            message: format!(
+                "dark horizontal chin outline detected across {:.0}% of upper `{}` mesh (remove baked chin lineart from Neck so head turns/tilts never show a double chin)",
+                worst_ratio * 100.0,
+                doc.mesh_name(neck)
+            ),
+        });
+    }
     Ok(())
 }
 

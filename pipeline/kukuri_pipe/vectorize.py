@@ -264,12 +264,10 @@ def _extract_palette(rgb: np.ndarray, mask: np.ndarray, k: int = 10) -> list[dic
 
 
 def _path_bbox(d: str, tx: float = 0.0, ty: float = 0.0) -> tuple[float, float, float, float] | None:
-    nums = [float(x) for x in re.findall(r"[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?", d)]
-    if len(nums) < 2:
-        return None
-    xs = [x + tx for x in nums[0::2]]
-    ys = [y + ty for y in nums[1::2]]
-    return min(xs), min(ys), max(xs), max(ys)
+    from .svg_split import _sample_svg_path
+
+    bbox, samples = _sample_svg_path(d, tx, ty)
+    return bbox if samples else None
 
 
 def _parse_translate(transform: str | None) -> tuple[float, float]:
@@ -465,6 +463,12 @@ def vector_init(
         )
         g = ET.SubElement(root, "{http://www.w3.org/2000/svg}g", {"id": slot_name})
         for pe in slot_buckets.get(slot_name, []):
+            fill = pe.attrib.get("fill", "").strip()
+            # Seal VTracer cutout 1px interior seam cracks at pure vector level
+            if fill and fill.lower() not in ("none", "transparent") and "stroke" not in pe.attrib:
+                pe.attrib["stroke"] = fill
+                pe.attrib["stroke-width"] = "0.45"
+                pe.attrib["stroke-linejoin"] = "round"
             g.append(pe)
         if len(g) > 0:
             populated_slots.append(slot_name)
