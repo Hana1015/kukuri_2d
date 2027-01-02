@@ -8,11 +8,10 @@ description: End-to-end high-quality Live2D model creation pipeline using kukuri
 Use this skill whenever creating, rigging, verifying, or animating a Live2D model from either a **PSD** (Route A) or a **single PNG illustration** (Route B).
 
 > **Golden Principle — Machines Assist, Never Replace Visual Authoring**:
-> Mechanical splitting alone (polygon masks, RGB thresholds, or heuristic SVG rules) **cannot conjure artwork hidden behind moving parts** (behind bangs, side hair, raised hands, face/chin, or twintail roots) and inevitably creates seam gaps or color bleed.
-> - **Visual Layer Authoring & Occluded Under-Layers**: Performed by a human illustrator (Route A PSD) OR **Image-Generation AI** (Route B: Nano Banana / `image-generator` or WSL Google Colab CLI inpainting/layer-decomposition) to paint clean occluded under-layers (`Body+Neck` with hands/hair removed, continuous `BackHair` strands behind neck/shoulders, spotless blank `FaceBase` + hair roots).
+> Mechanical splitting alone (polygon masks, RGB thresholds, difference-matting, or heuristic SVG rules) **cannot conjure artwork hidden behind moving parts** and inevitably creates **jagged hair cutouts ("ギザギザ"), tiny color-threshold pinholes ("細かい穴"), and unnatural garment cuts**!
+> - **All Major Moving Hair & Garment Layers MUST Be Visually Authored**: Either by a human illustrator (Route A PSD) OR **Image-Generation AI / Layer-Decomposition Models** (Route B: Nano Banana / `image-generator` or open-source layer-decomposition models such as Qwen-Image-Layered / LayerDiffuse via WSL Google Colab CLI) — generating clean, complete, un-occluded isolated layers for **every** major moving part (`FrontBangs`, `SideHair`, `BackHair`, `FaceBase`, `Neck+Torso`, `Capelet/Jacket`, `Arms`, `Skirt`, `Legs`).
 > - **Mechanical Tools (`kukuri_2d` / `kukuri-pipe`) Serve Strictly as Precision Assistants**:
->   - `align-underlayer`: border-connected white-bg cutout + enclosed white-pocket punching + sub-pixel ECC alignment + optional VTracer vectorization
->   - `svg-split`: SVG `<path>`-level foreground routing + native `stroke-width="0.45"` VTracer `cutout` crack sealing
+>   - `align-underlayer`: border-connected studio-white cutout with **zero-erosion exact closed-form white-matte inverse** (`C_obs = a * C_ink + (1 - a) * 255`, preserving 100% of thin 1.2–2px dark anime outlines!) + optional pre-alpha enclosed hair-loop pocket matting (`--punch-pockets-below-y`, `246/8` pure-white threshold preserving silver highlights!) + **10px Live2D Cubism RGB texture dilation** (`defringe_white_matte`, preventing GPU bilinear white-halo bleeding "白線") + universal `--region auto` multi-scale RGB `TM_SQDIFF` + sub-pixel ECC registration (full-precision smooth raster by default so VTracer never introduces pointillism "点描")!
 >   - `kukuri patch`: deterministic mesh subdivision, deformer hierarchy, skinning, shared-curve eye/mouth locks, damped physics
 >   - `kukuri check --strict` & `kukuri-pipe qa-sheets`: zero-vision-token mechanical gates + high-res zoomed QA sheets against contrasting sky `#d8ecff`!
 
@@ -28,26 +27,22 @@ Route A:                                                                        
 Route B: PNG ─▶ Image-Gen AI Under-Layers (align-underlayer) + VTracer svg-split ─┘
 ```
 
-### Route B: Single PNG Input → AI Occluded Under-Layers + VTracer SVG Foreground → Layered PSD
-1. **Generate True Occluded Under-Layers with Image-Generation AI (Mandatory for Gap-Free Motion)**:
-   - Use an image-editing AI (built-in `image-generator` / Nano Banana, or open-source inpainting/layer models via **WSL Google Colab CLI**) on pure white `#FFFFFF` background preserving the exact 3:4 framing & art style:
-     - **Clean Body + Neck**: remove raised hands/cuffs and hair covering shoulders/collar/chest; extend neck cleanly upward with **zero chin outline**.
-     - **Continuous Back Hair**: remove face, neck, outfit, ribbons, and bangs; paint continuous flowing back-hair strands behind head, neck, and shoulders.
-     - **Clean Blank FaceBase + Hair Crown**: remove eyes, lashes, brows, mouth, nose, bangs, and cheek-overlapping hair; keep exact jawline & cheek blush.
-   - Align, cut out, punch enclosed white hair pockets, and vectorize each AI under-layer cleanly:
+### Route B: Single PNG Input → AI Isolated Per-Part Layers → Layered PSD
+1. **Generate Clean Isolated Per-Part Layers with Image-Generation AI (Mandatory for Zero-Jagged, Gap-Free Motion)**:
+   - Use an image-editing AI (built-in `image-generator` / Nano Banana, or open-source layer-decomposition/inpainting models via **WSL Google Colab CLI**) on pure flat `#FFFFFF` white background preserving exact original framing, scale, and pixel coordinates:
+     - **Head & Hair**: `FaceBase` (eyes/mouth/nose/bangs cleanly removed, intact jawline), `FrontHair` (isolated bangs + cheek-framing side locks on white), `BackHair` (continuous back hair behind head/neck/shoulders).
+     - **Body & Outfit**: Separate isolated un-occluded layers for every independently moving garment (`Capelet/Jacket`, `Torso/Blouse`, `Skirt`, `Arms` extended cleanly into shoulders, `Legs` extending cleanly above skirt hem, plus chin-free `Neck`).
+   - Cut out, align, and apply 10px RGB texture dilation cleanly via `--region auto` (passing `--punch-pockets-below-y <Y>` on `FrontHair` when lower side-hair loops enclose studio-white pockets):
      ```sh
-     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_body.jpg> --ref <source.png> -o ai_body_aligned.png --region body --svg-out ai_body_aligned.svg
-     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_backhair.jpg> --ref <source.png> -o ai_backhair_aligned.png --region backhair --svg-out ai_backhair_aligned.svg
-     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_face.jpg> --ref <source.png> -o ai_face_aligned.png --region face --svg-out ai_face_aligned.svg
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_fronthair.jpg> --ref <source.png> -o ai_fronthair_aligned.png --region auto --punch-pockets-below-y 245
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_capelet.jpg>   --ref <source.png> -o ai_capelet_aligned.png   --region auto
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_torso.jpg>     --ref <source.png> -o ai_torso_aligned.png     --region auto
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_skirt.jpg>     --ref <source.png> -o ai_skirt_aligned.png     --region auto
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_arms.jpg>      --ref <source.png> -o ai_arms_aligned.png      --region auto
+     uv run --project kukuri_2d/pipeline kukuri-pipe align-underlayer <ai_legs.jpg>      --ref <source.png> -o ai_legs_aligned.png      --region auto
      ```
-2. **Trace Foreground Parts with VTracer v1.1 + SVG `<path>`-Level Assist (`svg-split`)**:
-   ```sh
-   uv run --project kukuri_2d/pipeline kukuri-pipe vector-init <source.png> -o <work_dir> \
-     --hierarchical cutout --filter-speckle 4 --color-precision 7 --gradient-step 12 --simplify 1.0
-   uv run --project kukuri_2d/pipeline kukuri-pipe svg-split <work_dir>/traced_full.svg -o <work_dir> --spec split_spec.json --ref <source.png>
-   ```
-   - Never use `binary_fill_holes` blindly over the whole alpha silhouette (it turns enclosed twintail sky loops into solid `#000000`!). Seal VTracer `cutout` 1px interior cracks natively in SVG via `stroke="{fill}" stroke-width="0.45"`, and fill only tiny `<600px` rembg holes in `ref_alpha`.
-3. **Assemble Canonical Layered PSD + `landmarks.json`** (combining AI under-layers + SVG foreground + shared-curve contour-locked eyes & mouth), then **converge directly into Route A**!
+2. **Optional VTracer v1.1 SVG Export** (`--svg-out`, keeping `rasterize_svg=False` so smooth anime gradients are never posterized into pointillism).
+3. **Assemble Canonical Layered PSD + `landmarks.json`** (combining AI isolated layers + unified multi-column wave-warped `FrontBangs` + shared-curve contour-locked eyes & mouth), then **converge directly into Route A**!
 
 ### Route A: PSD Input (AI Layer Review/Fix → AI Rigging → Quality Gate → Zoomed QA Loop)
 1. Inspect the PSD layers (names, visual contents, z-order, overlaps) and run pre-audit:

@@ -190,11 +190,11 @@ def generate_qa_sheets(
 
     hand_poses = [
         ("rest", "default"),
-        ("HandR=-1.0", _filter_pose([("ParamHandR", -1.0), ("ParamArmRA", -8.0)], avail)),
-        ("HandR=+1.0", _filter_pose([("ParamHandR", 1.0), ("ParamArmRA", 8.0)], avail)),
-        ("BodyX-10 Hand-1", _filter_pose([("ParamBodyAngleX", -10), ("ParamBodyAngleZ", -8), ("ParamHandR", -1.0)], avail)),
-        ("BodyX+10 Hand+1", _filter_pose([("ParamBodyAngleX", 10), ("ParamBodyAngleZ", 8), ("ParamHandR", 1.0)], avail)),
-        ("Breath=1 Hand+1", _filter_pose([("ParamBreath", 1.0), ("ParamHandR", 1.0)], avail)),
+        ("Arm/Hand -1", _filter_pose([("ParamHandR", -1.0), ("ParamArmRA", -8.0), ("ParamArmSwing", -1.0), ("ParamSkirt", -1.0)], avail)),
+        ("Arm/Hand +1", _filter_pose([("ParamHandR", 1.0), ("ParamArmRA", 8.0), ("ParamArmSwing", 1.0), ("ParamSkirt", 1.0)], avail)),
+        ("BodyX-10 Z-10", _filter_pose([("ParamBodyAngleX", -10), ("ParamBodyAngleZ", -10), ("ParamHandR", -1.0), ("ParamArmSwing", -1.0), ("ParamSkirt", -1.0)], avail)),
+        ("BodyX+10 Z+10", _filter_pose([("ParamBodyAngleX", 10), ("ParamBodyAngleZ", 10), ("ParamHandR", 1.0), ("ParamArmSwing", 1.0), ("ParamSkirt", 1.0)], avail)),
+        ("Breath=1 Tilt", _filter_pose([("ParamBreath", 1.0), ("ParamBodyAngleZ", 8), ("ParamHandR", 1.0), ("ParamArmSwing", 0.8)], avail)),
     ]
     hand_png = out_dir / "qa_hand_body.png"
     _render_zoomed_sheet(kukuri, model_path, hand_png, hand_poses, hand_crop, cols=3, tile_w=360, bg="#d8ecff")

@@ -46,7 +46,8 @@ def main(argv: list[str] | None = None) -> int:
     au_l.add_argument("ai_img", type=Path)
     au_l.add_argument("--ref", type=Path, required=True)
     au_l.add_argument("-o", "--out", type=Path, required=True)
-    au_l.add_argument("--region", default="full", choices=("full", "body", "face", "backhair", "fronthair"))
+    au_l.add_argument("--region", default="auto", choices=("auto", "full", "body", "face", "backhair", "fronthair"))
+    au_l.add_argument("--punch-pockets-below-y", type=int, default=None)
     au_l.add_argument("--svg-out", type=Path, default=None)
 
     # Both routes: Pre-rig layer audit
@@ -122,7 +123,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "align-underlayer":
-        rep = prepare_ai_underlayer(args.ai_img, args.ref, args.out, region=args.region, vectorize_svg=args.svg_out)
+        rep = prepare_ai_underlayer(
+            args.ai_img,
+            args.ref,
+            args.out,
+            region=args.region,
+            vectorize_svg=args.svg_out,
+            punch_pockets_below_y=args.punch_pockets_below_y,
+        )
         print(json.dumps(rep, ensure_ascii=False))
         return 0
 
